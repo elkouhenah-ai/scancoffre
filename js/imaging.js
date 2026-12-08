@@ -149,45 +149,80 @@ const Imaging = (() => {
     }
   }
   // Ajuste chaque côté sur les vrais bords (droite des moindres carrés), puis recalcule les coins.
-  function refine(q, G, w, h, T) {
+  function refine(q, G, w, h, T, d) {
     let seed = 12345; const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000);
-    const RB = Math.max(7, Math.round(Math.max(w, h) * 0.028));
+    const RB = Math.max(9, Math.round(Math.max(w, h) * 0.05));
     const lines = [], cx = (q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, cy = (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4;
     for (let s = 0; s < 4; s++) {
       const a = q[s], b = q[(s + 1) % 4], len = Math.hypot(b[0] - a[0], b[1] - a[1]); if (len < 10) return null;
       const tx = (b[0] - a[0]) / len, ty = (b[1] - a[1]) / len, pts = [];
       let nx = -ty, ny = tx; // normale tournée vers l'extérieur
       if ((a[0] + b[0]) / 2 * nx + (a[1] + b[1]) / 2 * ny < cx * nx + cy * ny) { nx = -nx; ny = -ny; }
-      for (let t = 0.08; t <= 0.92; t += 0.6 / Math.max(10, len / 3)) {
+      let ns = 0;
+      for (let t = 0.06; t <= 0.94; t += 0.6 / Math.max(10, len / 3)) {
         const px = a[0] + (b[0] - a[0]) * t, py = a[1] + (b[1] - a[1]) * t, prof = [];
         for (let o = -RB; o <= RB; o += 0.5) {
           const x = Math.round(px + nx * o), y = Math.round(py + ny * o); if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) { prof.push(0); continue; }
           const i = y * w + x, m = G.mag[i];
           prof.push(m && Math.abs(G.gx[i] * nx + G.gy[i] * ny) / m > 0.85 ? m : 0); // le bord doit être parallèle au côté
         }
-        const best = Math.max(...prof); if (!best) continue;
-        // le bord de la feuille est le plus extérieur des bords forts (le texte et les cadres sont à l'intérieur)
-        let k = prof.length - 1; while (k > 0 && !(prof[k] >= Math.max(best * 0.12, T) && prof[k] >= (prof[k + 1] || 0) && prof[k] >= prof[k - 1])) k--;
-        pts.push([px + nx * (-RB + k * 0.5), py + ny * (-RB + k * 0.5), prof[k]]);
+        // tous les bords nets le long de la normale : le bon sera choisi parce qu'il est droit
+        for (let k = 1; k < prof.length - 1; k++) if (prof[k] >= T && prof[k] >= prof[k - 1] && prof[k] > prof[k + 1])
+          pts.push([px + nx * (-RB + k * 0.5), py + ny * (-RB + k * 0.5), ns, (-RB + k * 0.5)]);
+        ns++;
       }
-      if (pts.length < 6) return null;
-      // droite robuste (RANSAC) : les points pris sur le texte ou un cadre intérieur sont écartés
-      let bestIn = null, bestW = 0;
-      for (let it = 0; it < 60; it++) {
+      if (ns < 6 || pts.length < 6) return null;
+      // RANSAC : droites qui passent par un bord à beaucoup d'endroits du côté
+      const found = [];
+      for (let it = 0; it < 160; it++) {
         const p1 = pts[(rnd() * pts.length) | 0], p2 = pts[(rnd() * pts.length) | 0];
-        const dx = p2[0] - p1[0], dy = p2[1] - p1[1], l = Math.hypot(dx, dy); if (l < len * 0.2) continue;
-        const nx2 = -dy / l, ny2 = dx / l, inl = pts.filter(p => Math.abs((p[0] - p1[0]) * nx2 + (p[1] - p1[1]) * ny2) < 1.5);
-        const wt = inl.length; if (wt > bestW) { bestW = wt; bestIn = inl; }
+        const dx = p2[0] - p1[0], dy = p2[1] - p1[1], l = Math.hypot(dx, dy); if (l < len * 0.25) continue;
+        const nx2 = -dy / l, ny2 = dx / l; if (Math.abs(nx2 * nx + ny2 * ny) < 0.97) continue; // presque parallèle au côté
+        const per = new Map();
+        for (const p of pts) { const e = Math.abs((p[0] - p1[0]) * nx2 + (p[1] - p1[1]) * ny2); if (e < 1.5 && (!per.has(p[2]) || e < per.get(p[2]).e)) per.set(p[2], { p, e }); }
+        if (per.size < ns * 0.3) continue;
+        const inl = [...per.values()].map(v => v.p), off = inl.reduce((t, p) => t + p[3], 0) / inl.length;
+        const dup = found.find(f => Math.abs(f.off - off) < 2);
+        if (dup) { if (inl.length > dup.inl.length) { dup.inl = inl; dup.off = off; } } else found.push({ inl, off });
       }
-      if (!bestIn || bestIn.length < Math.max(6, pts.length * 0.35)) return null;
-      const L = fitLine(bestIn);
-      // on garde la droite ajustée seulement si elle suit un bord plus net que le côté de départ
+      if (!found.length) { lines.push({ x: a[0], y: a[1], nx: -ty, ny: tx }); continue; }
+      const C = Math.max(...found.map(f => f.inl.length));
+      // parmi les droites bien soutenues, le bord de la feuille est la plus extérieure (cadres et texte sont dedans)
+      // Choix : parmi les droites bien soutenues, dont la bande intérieure est d'une couleur régulière
+      // (marge du papier, bandeau d'une carte), la plus extérieure. Une « droite » née des motifs du fond
+      // mélange papier et motif à l'intérieur : elle est écartée.
+      const col = (x, y) => { x = Math.max(0, Math.min(w - 1, Math.round(x))); y = Math.max(0, Math.min(h - 1, Math.round(y))); const i = (y * w + x) * 4; return [d[i], d[i + 1], d[i + 2]]; };
+      const off2 = Math.max(2, RB * 0.3);
+      for (const f of found) {
+        const cs = f.inl.map(p => col(p[0] - nx * off2, p[1] - ny * off2));
+        const med = [0, 1, 2].map(c => cs.map(v => v[c]).sort((u, v) => u - v)[cs.length >> 1]);
+        f.u = cs.filter(v => Math.abs(v[0] - med[0]) + Math.abs(v[1] - med[1]) + Math.abs(v[2] - med[2]) < 50).length / cs.length;
+        // et un vrai bord : dedans et dehors diffèrent tout du long
+        f.c = f.inl.filter((p, k) => { const o = col(p[0] + nx * off2, p[1] + ny * off2), I = cs[k]; return Math.abs(I[0] - o[0]) + Math.abs(I[1] - o[1]) + Math.abs(I[2] - o[2]) > 45; }).length / cs.length;
+      }
+      const strong = found.filter(f => f.inl.length >= C * 0.6), maxU = Math.max(...strong.map(f => f.u)), maxC = Math.max(...strong.map(f => f.c));
+      const good = strong.filter(f => f.u >= Math.min(0.75, maxU - 0.12) && f.c >= Math.min(0.7, maxC - 0.15));
+      const pool = good.length ? good : strong;
+      let pick = pool.slice().sort((u, v) => Math.abs(u.off) - Math.abs(v.off))[0];
+      // Une droite plus à l'extérieur n'est retenue que si la bande entre les deux fait partie du document
+      // (bandeau coloré d'une carte) : différente du fond qui est au-delà, et régulière.
+      for (const f of pool.filter(f => f.off > pick.off + 2).sort((u, v) => u.off - v.off)) {
+        const gap = f.off - pick.off; let ok = 0; const band = [];
+        for (const p of f.inl) {
+          const B = col(p[0] - nx * gap / 2, p[1] - ny * gap / 2), O = col(p[0] + nx * off2, p[1] + ny * off2);
+          band.push(B); if (Math.abs(B[0] - O[0]) + Math.abs(B[1] - O[1]) + Math.abs(B[2] - O[2]) > 45) ok++;
+        }
+        const med = [0, 1, 2].map(c => band.map(v => v[c]).sort((u, v) => u - v)[band.length >> 1]);
+        const uni = band.filter(v => Math.abs(v[0] - med[0]) + Math.abs(v[1] - med[1]) + Math.abs(v[2] - med[2]) < 50).length / band.length;
+        if (ok / f.inl.length >= 0.75 && uni >= 0.75) pick = f; else break;
+      }
+      const L = fitLine(pick.inl.map(p => [p[0], p[1], 1]));
       const R0 = { x: a[0], y: a[1], nx: -ty, ny: tx };
-      lines.push(energy(L, a, b, G, w, h) >= energy(R0, a, b, G, w, h) * 0.97 ? L : R0);
+      lines.push(energy(L, a, b, G, w, h) >= energy(R0, a, b, G, w, h) * 0.6 ? L : R0);
     }
     const out = [];
     for (let s = 0; s < 4; s++) { const p = meet(lines[(s + 3) % 4], lines[s]); if (!p) return null; out.push(p); }
-    for (let s = 0; s < 4; s++) if (Math.hypot(out[s][0] - q[s][0], out[s][1] - q[s][1]) > Math.max(w, h) * 0.06) return null;
+    for (let s = 0; s < 4; s++) if (Math.hypot(out[s][0] - q[s][0], out[s][1] - q[s][1]) > RB * 2.5) return null;
     return out;
   }
   function energy(L, a, b, G, w, h) {
@@ -237,18 +272,51 @@ const Imaging = (() => {
     return true;
   }
   // un côté collé au bord de la photo n'est en général pas un bord de feuille
+  // ouverture morphologique : coupe les liaisons fines entre la feuille et un motif clair qui la touche
+  function opening(m, w, h, r) {
+    const pass = (src, val) => { let a = src;
+      for (let k = 0; k < r; k++) { const t = a.slice();
+        for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x;
+          if (t[i] !== val && (t[i - 1] === val || t[i + 1] === val || t[i - w] === val || t[i + w] === val)) a[i] = val; } }
+      return a; };
+    return pass(pass(m.slice(), 0), 1);
+  }
+  // Contraste de part et d'autre de chaque côté : dedans (la marge du papier) uni et différent de dehors.
+  function sideContrast(q, d, w, h) {
+    const px = (x, y) => { x = Math.max(0, Math.min(w - 1, Math.round(x))); y = Math.max(0, Math.min(h - 1, Math.round(y))); const i = (y * w + x) * 4; return [d[i], d[i + 1], d[i + 2]]; };
+    const cx = (q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, cy = (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4, off = Math.max(3, Math.max(w, h) * 0.012);
+    let worst = 1, tot = 0;
+    for (let s = 0; s < 4; s++) {
+      const a = q[s], b = q[(s + 1) % 4], len = Math.hypot(b[0] - a[0], b[1] - a[1]); if (len < 8) return { worst: 0, mean: 0 };
+      let nx = -(b[1] - a[1]) / len, ny = (b[0] - a[0]) / len;
+      if ((a[0] + b[0]) / 2 * nx + (a[1] + b[1]) / 2 * ny < cx * nx + cy * ny) { nx = -nx; ny = -ny; }
+      let ok = 0, n = 0;
+      for (let t = 0.1; t <= 0.9; t += 0.04) {
+        const x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t, I = px(x - nx * off, y - ny * off), O = px(x + nx * off, y + ny * off);
+        const dl = Math.abs((I[0] + I[1] + I[2]) - (O[0] + O[1] + O[2])) / 3, dc = Math.abs((I[0] - I[1]) - (O[0] - O[1])) + Math.abs((I[2] - I[1]) - (O[2] - O[1]));
+        if (dl + dc * 0.7 > 18) ok++; n++;
+      }
+      const f = ok / n; worst = Math.min(worst, f); tot += f;
+    }
+    return { worst, mean: tot / 4 };
+  }
   function onFrame(q, w, h) {
     const m = Math.max(w, h) * 0.015;
     for (let s = 0; s < 4; s++) { const a = q[s], b = q[(s + 1) % 4];
       if ((a[0] < m && b[0] < m) || (a[1] < m && b[1] < m) || (a[0] > w - m && b[0] > w - m) || (a[1] > h - m && b[1] > h - m)) return true; }
     return false;
   }
-  function detect(src) {
+  function detect(src, opts = {}) {
     const sm = scaled(src, DW), w = sm.width, h = sm.height, N = w * h, d = ctx2d(sm).getImageData(0, 0, w, h).data;
     const G = gradients(d, w, h), cand = [];
     // 1) contours fermés, à plusieurs seuils
     for (const qt of [0.6, 0.7, 0.8, 0.88, 0.94]) { const T = quantile(G.mag, qt); if (T > 3) components(regionsFromEdges(G.mag, w, h, T, 1), w, h, N * 0.06, cand); }
-    // 2) zones claires ou sombres (seuil d'Otsu), utile quand la feuille touche presque le bord
+    // 2) « blancheur » : le papier est clair et peu coloré, contrairement à une nappe, du bois ou des fleurs
+    const Wh = new Uint8ClampedArray(N);
+    for (let i = 0; i < N; i++) { const r = d[i * 4], gg = d[i * 4 + 1], b = d[i * 4 + 2]; Wh[i] = (0.3 * r + 0.59 * gg + 0.11 * b) - 1.1 * (Math.max(r, gg, b) - Math.min(r, gg, b)); }
+    const Wb = blur(Wh, w, h), tw = otsu(Wb);
+    for (const t2 of [tw, (tw + quantile(Wb, 0.97)) / 2, tw * 0.8]) { const m = new Uint8Array(N); for (let i = 0; i < N; i++) m[i] = Wb[i] > t2 ? 1 : 0; components(opening(m, w, h, 2), w, h, N * 0.04, cand); }
+    // 3) zones claires ou sombres (seuil d'Otsu), utile quand la feuille touche presque le bord
     const g = new Uint8ClampedArray(N); for (let i = 0; i < N; i++) g[i] = G.L[i];
     const t = otsu(g);
     for (const bright of [true, false]) { const m = new Uint8Array(N); for (let i = 0; i < N; i++) m[i] = (g[i] > t) === bright ? 1 : 0; components(m, w, h, N * 0.06, cand); }
@@ -256,14 +324,40 @@ const Imaging = (() => {
     for (const c of cand) {
       if (!plausible(c, w, h)) continue;
       let q = c, sp = support(c, G, w, h, T);
-      const r = refine(c, G, w, h, Tn);
+      const r = refine(c, G, w, h, Tn, d);
       if (r && plausible(r, w, h)) { const s2 = support(r, G, w, h, T); if (s2.mean >= sp.mean - 0.02) { q = r; sp = s2; } }
 
       if (sp.worst < 0.6) continue;
-      const score = sp.mean * sp.worst ** 3 * Math.sqrt(polyArea(q) / N) * (onFrame(q, w, h) ? 0.3 : 1);
+      const cs = sideContrast(q, d, w, h);
+      if (cs.worst < 0.45) continue;
+      const score = sp.mean * sp.worst * cs.worst * cs.mean * Math.sqrt(polyArea(q) / N) * (onFrame(q, w, h) ? 0.3 : 1);
       if (!best || score > best.score) best = { score, q };
     }
     if (!best) return null;
+    // Carte : si on n'a trouvé qu'une partie (bandeau coloré qui se confond avec le fond), on prolonge jusqu'au format carte.
+    if (opts.ratio) {
+      const q = best.q, L01 = (dist(q[0], q[1]) + dist(q[3], q[2])) / 2, L12 = (dist(q[1], q[2]) + dist(q[0], q[3])) / 2;
+      const r = trueRatio(q, w, h), long = Math.max(r, 1 / r);
+      if (long > opts.ratio * 1.12) {
+        const k = long / opts.ratio - 1, horiz = L01 >= L12, opts2 = [];
+        // côtés courts : on les allonge vers l'un ou l'autre bout
+        for (const end of [0, 1]) {
+          const n = q.map(p => p.slice());
+          if (horiz) { // côtés 1-2 et 3-0 sont courts : déplacer le haut (0,1) ou le bas (3,2)
+            if (end === 0) { n[0] = [q[0][0] + (q[0][0] - q[3][0]) * k, q[0][1] + (q[0][1] - q[3][1]) * k]; n[1] = [q[1][0] + (q[1][0] - q[2][0]) * k, q[1][1] + (q[1][1] - q[2][1]) * k]; }
+            else { n[3] = [q[3][0] + (q[3][0] - q[0][0]) * k, q[3][1] + (q[3][1] - q[0][1]) * k]; n[2] = [q[2][0] + (q[2][0] - q[1][0]) * k, q[2][1] + (q[2][1] - q[1][1]) * k]; }
+          } else {
+            if (end === 0) { n[0] = [q[0][0] + (q[0][0] - q[1][0]) * k, q[0][1] + (q[0][1] - q[1][1]) * k]; n[3] = [q[3][0] + (q[3][0] - q[2][0]) * k, q[3][1] + (q[3][1] - q[2][1]) * k]; }
+            else { n[1] = [q[1][0] + (q[1][0] - q[0][0]) * k, q[1][1] + (q[1][1] - q[0][1]) * k]; n[2] = [q[2][0] + (q[2][0] - q[3][0]) * k, q[2][1] + (q[2][1] - q[3][1]) * k]; }
+          }
+          if (!plausible(n, w, h) || n.some(([x, y]) => x < 0 || y < 0 || x > w || y > h)) continue;
+          const rr = refine(n, G, w, h, Tn, d), m = rr && plausible(rr, w, h) ? rr : n, sp = support(m, G, w, h, T);
+          opts2.push({ q: m, sc: sp.worst + sp.mean });
+        }
+        opts2.sort((a, b) => b.sc - a.sc);
+        if (opts2[0] && opts2[0].sc > 1.2) best.q = opts2[0].q;
+      }
+    }
     // léger retrait vers l'intérieur pour ne pas garder de liseré de fond
     const k = src.width / w, q = best.q, cx = q.reduce((s, p) => s + p[0], 0) / 4, cy = q.reduce((s, p) => s + p[1], 0) / 4;
     return q.map(([x, y]) => [x + (cx - x) * 0.006, y + (cy - y) * 0.006])

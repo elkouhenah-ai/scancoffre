@@ -333,9 +333,13 @@ async function nextFile() {
   busy(true, 'Détection des bords…'); await tick();
   try {
     S.src = await Imaging.load(f);
-    S.quad = Imaging.detect(S.src);
-    // repli : le cadre vu en direct par la caméra au moment de la prise
-    if (!S.quad && f.quad) S.quad = f.quad.map(([x, y]) => [x * S.src.width, y * S.src.height]);
+    S.quad = Imaging.detect(S.src, S.idcard ? { ratio: ID_RATIO } : {});
+    // Le cadre vu en direct (médiane de plusieurs images) sert de référence : si la détection sur la photo
+    // s'en écarte nettement ou échoue, on garde le cadre stable.
+    if (f.quad) {
+      const live = f.quad.map(([x, y]) => [x * S.src.width, y * S.src.height]), D = Math.hypot(S.src.width, S.src.height);
+      if (!S.quad || S.quad.some((p, i) => Math.hypot(p[0] - live[i][0], p[1] - live[i][1]) > D * 0.04)) S.quad = live;
+    }
     $('cropNote').textContent = S.quad ? 'Ajustez les coins si besoin.' : 'Bords non trouvés : placez les 4 coins à la main.';
     if (!S.quad) S.quad = insetQuad(S.src, 0.05);
     busy(false); show('crop'); drawCrop();
@@ -793,7 +797,7 @@ $('qrIn').onchange = async () => {
 };
 
 // ---------- prise de vue intégrée ----------
-const Cam = { stream: null, track: null, miss: 0, mode: 'scan', lot: false, shots: [], timer: 0, append: false, quad: null, back: 'library' };
+const Cam = { stream: null, track: null, miss: 0, jump: 0, hist: [], mode: 'scan', lot: false, shots: [], timer: 0, append: false, quad: null, back: 'library' };
 const HINTS = { scan: 'Cadrez le document', text: 'Le texte sera lu après la prise', id: 'Recto de la carte', qr: 'Visez le QR code' };
 function camHint(t) { $('camHint').textContent = t || HINTS[Cam.mode]; }
 function stopCamera() {
@@ -830,6 +834,7 @@ function updateShots() {
 async function openCamera(mode = 'scan', append) {
   Cam.append = append ?? !$('doc').hidden; Cam.back = Cam.append ? 'doc' : 'library';
   if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { (mode === 'qr' ? $('qrIn') : $('nativeCam')).click(); return; }
+  Cam.quad = null; Cam.hist = []; Cam.miss = Cam.jump = 0;
   setCamMode(mode); show('camera');
   try { await startStream(); }
   catch (x) {
@@ -852,15 +857,25 @@ async function camLoop() {
       if (txt !== null) { closeCamera(); showQr(txt); return; }
       $('camSvg').innerHTML = '';
     } else {
-      const q = Imaging.detect(camSmall), nq = q && q.map(([x, y]) => [x / camSmall.width, y / camSmall.height]);
-      // cadre stable à l'écran : lissage, et on garde le dernier cadre si une image est ratée
-      if (nq) { Cam.miss = 0; Cam.quad = Cam.quad && nq.every((p, i) => Math.hypot(p[0] - Cam.quad[i][0], p[1] - Cam.quad[i][1]) < 0.08)
-        ? nq.map((p, i) => [Cam.quad[i][0] * 0.4 + p[0] * 0.6, Cam.quad[i][1] * 0.4 + p[1] * 0.6]) : nq; }
-      else if (++Cam.miss > 2) Cam.quad = null;
+      const q = Imaging.detect(camSmall, Cam.mode === 'id' ? { ratio: ID_RATIO } : {}), nq = q && q.map(([x, y]) => [x / camSmall.width, y / camSmall.height]);
+      camTrack(nq);
       drawCamQuad();
     }
   }
   Cam.timer = setTimeout(camLoop, 300);
+}
+// Cadre stable : médiane des dernières détections ; un saut n'est accepté que s'il se confirme.
+const ID_RATIO = 85.6 / 53.98;
+function camTrack(nq) {
+  const far = (a, b) => a.some((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1]) > 0.06);
+  if (!nq) { if (++Cam.miss > 3) { Cam.quad = null; Cam.hist = []; } return; }
+  Cam.miss = 0;
+  if (Cam.quad && far(nq, Cam.quad)) { if (++Cam.jump < 2) return; Cam.hist = []; }
+  Cam.jump = 0; Cam.hist = (Cam.hist || []).concat([nq]).slice(-3);
+  const med = v => v.slice().sort((a, b) => a - b)[v.length >> 1];
+  const m = [0, 1, 2, 3].map(i => [med(Cam.hist.map(h => h[i][0])), med(Cam.hist.map(h => h[i][1]))]);
+  // pas de micro-mouvements à l'écran
+  if (!Cam.quad || m.some((p, i) => Math.hypot(p[0] - Cam.quad[i][0], p[1] - Cam.quad[i][1]) > 0.004)) Cam.quad = m;
 }
 function drawCamQuad() {
   const v = $('camVideo'), r = $('camView').getBoundingClientRect();
