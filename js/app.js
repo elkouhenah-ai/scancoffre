@@ -334,6 +334,8 @@ async function nextFile() {
   try {
     S.src = await Imaging.load(f);
     S.quad = Imaging.detect(S.src);
+    // repli : le cadre vu en direct par la caméra au moment de la prise
+    if (!S.quad && f.quad) S.quad = f.quad.map(([x, y]) => [x * S.src.width, y * S.src.height]);
     $('cropNote').textContent = S.quad ? 'Ajustez les coins si besoin.' : 'Bords non trouvés : placez les 4 coins à la main.';
     if (!S.quad) S.quad = insetQuad(S.src, 0.05);
     busy(false); show('crop'); drawCrop();
@@ -399,7 +401,7 @@ $('cropOk').onclick = async () => {
     E.dirty = E.geom = true; E.filterSrc = null; busy(false); show('edit'); return;
   }
   busy(true, 'Redressement…'); await tick();
-  S.warped = Imaging.warp(S.src, S.quad);
+  S.warped = Imaging.warp(S.src, S.quad, S.idcard ? 'id' : undefined);
   S.preview = Imaging.scaled(S.warped, 1000);
   busy(false); $('adjust').dataset.mode = S.mode; show('adjust');
   filterStrip($('filters'), S.preview, S.mode, pickAdjustFilter); renderAdjust();
@@ -446,7 +448,7 @@ $('adjOk').onclick = async () => {
     if (S.idcard) {
       S.idcard.parts.push(out);
       if (S.idcard.parts.length < 2) { busy(false); if (S.queue.length) nextFile(); else $('idNext').showModal(); return; }
-      out = composeId(S.idcard.parts); S.idcard = null;
+      out = composeId(S.idcard.parts); S.mode = S.idcard.prevMode || S.mode; S.idcard = null;
       return addPageCanvas(out);
     }
     await addPageCanvas(out, orig);
@@ -757,7 +759,7 @@ function composeId(parts) {
 $('idSkip').onclick = async () => {
   $('idNext').close();
   if (!S.idcard) return;
-  const out = composeId(S.idcard.parts); S.idcard = null;
+  const out = composeId(S.idcard.parts); S.mode = S.idcard.prevMode || S.mode; S.idcard = null;
   await addPageCanvas(out);
 };
 
@@ -791,7 +793,7 @@ $('qrIn').onchange = async () => {
 };
 
 // ---------- prise de vue intégrée ----------
-const Cam = { stream: null, track: null, mode: 'scan', lot: false, shots: [], timer: 0, append: false, quad: null, back: 'library' };
+const Cam = { stream: null, track: null, miss: 0, mode: 'scan', lot: false, shots: [], timer: 0, append: false, quad: null, back: 'library' };
 const HINTS = { scan: 'Cadrez le document', text: 'Le texte sera lu après la prise', id: 'Recto de la carte', qr: 'Visez le QR code' };
 function camHint(t) { $('camHint').textContent = t || HINTS[Cam.mode]; }
 function stopCamera() {
@@ -850,8 +852,11 @@ async function camLoop() {
       if (txt !== null) { closeCamera(); showQr(txt); return; }
       $('camSvg').innerHTML = '';
     } else {
-      const q = Imaging.detect(camSmall);
-      Cam.quad = q ? q.map(([x, y]) => [x / camSmall.width, y / camSmall.height]) : null;
+      const q = Imaging.detect(camSmall), nq = q && q.map(([x, y]) => [x / camSmall.width, y / camSmall.height]);
+      // cadre stable à l'écran : lissage, et on garde le dernier cadre si une image est ratée
+      if (nq) { Cam.miss = 0; Cam.quad = Cam.quad && nq.every((p, i) => Math.hypot(p[0] - Cam.quad[i][0], p[1] - Cam.quad[i][1]) < 0.08)
+        ? nq.map((p, i) => [Cam.quad[i][0] * 0.4 + p[0] * 0.6, Cam.quad[i][1] * 0.4 + p[1] * 0.6]) : nq; }
+      else if (++Cam.miss > 2) Cam.quad = null;
       drawCamQuad();
     }
   }
@@ -879,7 +884,8 @@ $('camShot').onclick = async () => {
   }
   $('camView').animate([{ opacity: 0.3 }, { opacity: 1 }], { duration: 180 });
   const blob = await Imaging.toBlob(c, 0.92);
-  Cam.shots.push(new File([blob], `prise-${Cam.shots.length + 1}.jpg`, { type: 'image/jpeg' })); updateShots();
+  const file = new File([blob], `prise-${Cam.shots.length + 1}.jpg`, { type: 'image/jpeg' }); file.quad = Cam.quad;
+  Cam.shots.push(file); updateShots();
   if (Cam.mode === 'id') { if (Cam.shots.length === 1) return camHint('Retournez la carte : photographiez le verso'); return camFinish(); }
   if (Cam.lot) return camHint(`${Cam.shots.length} page${Cam.shots.length > 1 ? 's' : ''} prise${Cam.shots.length > 1 ? 's' : ''}`);
   camFinish();
@@ -890,7 +896,8 @@ function camFinish(files) {
   if (!list.length) return closeCamera();
   if (!Cam.append) newDoc();
   S.autoOcr = mode === 'text';
-  S.idcard = mode === 'id' ? { parts: [] } : null;
+  S.idcard = mode === 'id' ? { parts: [], prevMode: S.mode } : null;
+  if (S.idcard) S.mode = 'light'; // couleurs d'une carte gardées (le filtre « Amélioré » est fait pour le papier)
   S.queue.push(...list); nextFile();
 }
 $('camDone').onclick = () => camFinish();

@@ -85,39 +85,188 @@ const Imaging = (() => {
     return r.slice(k).concat(r.slice(0, k));
   }
 
-  // Cherche la plus grande zone uniforme (la feuille) qui se distingue du fond.
-  function detect(src) {
-    const sm = scaled(src, 360), w = sm.width, h = sm.height, d = ctx2d(sm).getImageData(0, 0, w, h).data;
-    let g = new Uint8ClampedArray(w * h);
-    for (let i = 0; i < w * h; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
-    g = blur(g, w, h);
-    const t = otsu(g), N = w * h; let best = null;
-    for (const bright of [true, false]) {
-      const lab = new Int32Array(N).fill(-1);
-      for (let s = 0; s < N; s++) {
-        if (lab[s] !== -1 || (g[s] > t) !== bright) continue;
-        const id = s, stack = [s]; lab[s] = id;
-        let area = 0, border = 0; const minX = new Int32Array(h).fill(w), maxX = new Int32Array(h).fill(-1);
-        while (stack.length) {
-          const p = stack.pop(), x = p % w, y = (p - x) / w; area++;
-          if (x === 0 || y === 0 || x === w - 1 || y === h - 1) border++;
-          if (x < minX[y]) minX[y] = x; if (x > maxX[y]) maxX[y] = x;
-          const nb = [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1];
-          for (const q of nb) if (q >= 0 && lab[q] === -1 && (g[q] > t) === bright) { lab[q] = id; stack.push(q); }
-        }
-        if (area < N * 0.1 || border > 2 * (w + h) * 0.5) continue;
-        const pts = []; for (let y = 0; y < h; y++) if (maxX[y] >= 0) { pts.push([minX[y], y]); pts.push([maxX[y] + 1, y]); }
-        const q = toQuad(hull(pts)); if (!q) continue;
-        const qa = polyArea(q), fill = area / qa;
-        if (qa < N * 0.1 || fill < 0.8) continue;
-        const score = qa * fill;
-        if (!best || score > best.score) best = { score, q };
+  // ---------- Détection : plusieurs méthodes proposent des quadrilatères, le mieux soutenu par les bords gagne ----------
+  const DW = 420; // taille de travail
+  // Gradient couleur : la feuille blanche se distingue d'une table claire par la luminosité ET par la teinte.
+  function gradients(d, w, h) {
+    const N = w * h, L = new Float32Array(N), A = new Float32Array(N), B = new Float32Array(N);
+    for (let i = 0; i < N; i++) { const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2]; L[i] = 0.3 * r + 0.59 * g + 0.11 * b; A[i] = r - g; B[i] = (r + g) / 2 - b; }
+    const sm = ch => { // flou 3x3 deux fois
+      for (let k = 0; k < 2; k++) { const t = ch.slice();
+        for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x;
+          ch[i] = (t[i - w - 1] + 2 * t[i - w] + t[i - w + 1] + 2 * t[i - 1] + 4 * t[i] + 2 * t[i + 1] + t[i + w - 1] + 2 * t[i + w] + t[i + w + 1]) / 16; } }
+    };
+    sm(L); sm(A); sm(B);
+    const mag = new Float32Array(N), gx = new Float32Array(N), gy = new Float32Array(N);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x; let best = -1;
+      for (const [ch, k] of [[L, 1], [A, 1.6], [B, 1.6]]) {
+        const sx = (ch[i - w + 1] + 2 * ch[i + 1] + ch[i + w + 1] - ch[i - w - 1] - 2 * ch[i - 1] - ch[i + w - 1]) * k;
+        const sy = (ch[i + w - 1] + 2 * ch[i + w] + ch[i + w + 1] - ch[i - w - 1] - 2 * ch[i - w] - ch[i - w + 1]) * k;
+        const m = sx * sx + sy * sy; if (m > best) { best = m; gx[i] = sx; gy[i] = sy; }
       }
+      mag[i] = Math.sqrt(best);
+    }
+    return { mag, gx, gy, L };
+  }
+  function quantile(arr, q) {
+    const h = new Uint32Array(1024); let mx = 0; for (const v of arr) if (v > mx) mx = v;
+    if (!mx) return 0; const k = 1023 / mx; for (const v of arr) h[Math.round(v * k)]++;
+    let c = 0, n = arr.length * q; for (let i = 0; i < 1024; i++) { c += h[i]; if (c >= n) return i / k; }
+    return mx;
+  }
+  // Zones fermées par un contour : on remplit le fond depuis le bord de l'image, ce qui reste est un objet.
+  function regionsFromEdges(mag, w, h, T, grow) {
+    const N = w * h; let e = new Uint8Array(N);
+    for (let i = 0; i < N; i++) e[i] = mag[i] > T ? 1 : 0;
+    for (let r = 0; r < grow; r++) { const t = e.slice();
+      for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (!t[i] && (t[i - 1] | t[i + 1] | t[i - w] | t[i + w])) e[i] = 1; } }
+    const bg = new Uint8Array(N), st = [];
+    for (let x = 0; x < w; x++) { st.push(x, (h - 1) * w + x); } for (let y = 0; y < h; y++) { st.push(y * w, y * w + w - 1); }
+    while (st.length) { const p = st.pop(); if (bg[p] || e[p]) continue; bg[p] = 1; const x = p % w;
+      if (x > 0) st.push(p - 1); if (x < w - 1) st.push(p + 1); if (p >= w) st.push(p - w); if (p < N - w) st.push(p + w); }
+    const m = new Uint8Array(N); for (let i = 0; i < N; i++) m[i] = bg[i] ? 0 : 1;
+    return m;
+  }
+  function components(mask, w, h, minArea, out) {
+    const N = w * h, seen = new Uint8Array(N);
+    for (let s = 0; s < N; s++) {
+      if (!mask[s] || seen[s]) continue;
+      const st = [s]; seen[s] = 1; let area = 0, border = 0;
+      const minX = new Int32Array(h).fill(w), maxX = new Int32Array(h).fill(-1);
+      while (st.length) { const p = st.pop(), x = p % w, y = (p - x) / w; area++;
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) border++;
+        if (x < minX[y]) minX[y] = x; if (x > maxX[y]) maxX[y] = x;
+        if (x > 0 && mask[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; st.push(p - 1); }
+        if (x < w - 1 && mask[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; st.push(p + 1); }
+        if (y > 0 && mask[p - w] && !seen[p - w]) { seen[p - w] = 1; st.push(p - w); }
+        if (y < h - 1 && mask[p + w] && !seen[p + w]) { seen[p + w] = 1; st.push(p + w); } }
+      if (area < minArea || border > (w + h) * 0.2) continue;
+      const pts = []; for (let y = 0; y < h; y++) if (maxX[y] >= 0) { pts.push([minX[y], y]); pts.push([maxX[y] + 1, y]); }
+      const q = toQuad(hull(pts)); if (!q) continue;
+      if (area / polyArea(q) < 0.75) continue;
+      out.push(order(q));
+    }
+  }
+  // Ajuste chaque côté sur les vrais bords (droite des moindres carrés), puis recalcule les coins.
+  function refine(q, G, w, h, T) {
+    let seed = 12345; const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000);
+    const RB = Math.max(7, Math.round(Math.max(w, h) * 0.028));
+    const lines = [], cx = (q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, cy = (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4;
+    for (let s = 0; s < 4; s++) {
+      const a = q[s], b = q[(s + 1) % 4], len = Math.hypot(b[0] - a[0], b[1] - a[1]); if (len < 10) return null;
+      const tx = (b[0] - a[0]) / len, ty = (b[1] - a[1]) / len, pts = [];
+      let nx = -ty, ny = tx; // normale tournée vers l'extérieur
+      if ((a[0] + b[0]) / 2 * nx + (a[1] + b[1]) / 2 * ny < cx * nx + cy * ny) { nx = -nx; ny = -ny; }
+      for (let t = 0.08; t <= 0.92; t += 0.6 / Math.max(10, len / 3)) {
+        const px = a[0] + (b[0] - a[0]) * t, py = a[1] + (b[1] - a[1]) * t, prof = [];
+        for (let o = -RB; o <= RB; o += 0.5) {
+          const x = Math.round(px + nx * o), y = Math.round(py + ny * o); if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) { prof.push(0); continue; }
+          const i = y * w + x, m = G.mag[i];
+          prof.push(m && Math.abs(G.gx[i] * nx + G.gy[i] * ny) / m > 0.85 ? m : 0); // le bord doit être parallèle au côté
+        }
+        const best = Math.max(...prof); if (!best) continue;
+        // le bord de la feuille est le plus extérieur des bords forts (le texte et les cadres sont à l'intérieur)
+        let k = prof.length - 1; while (k > 0 && !(prof[k] >= Math.max(best * 0.12, T) && prof[k] >= (prof[k + 1] || 0) && prof[k] >= prof[k - 1])) k--;
+        pts.push([px + nx * (-RB + k * 0.5), py + ny * (-RB + k * 0.5), prof[k]]);
+      }
+      if (pts.length < 6) return null;
+      // droite robuste (RANSAC) : les points pris sur le texte ou un cadre intérieur sont écartés
+      let bestIn = null, bestW = 0;
+      for (let it = 0; it < 60; it++) {
+        const p1 = pts[(rnd() * pts.length) | 0], p2 = pts[(rnd() * pts.length) | 0];
+        const dx = p2[0] - p1[0], dy = p2[1] - p1[1], l = Math.hypot(dx, dy); if (l < len * 0.2) continue;
+        const nx2 = -dy / l, ny2 = dx / l, inl = pts.filter(p => Math.abs((p[0] - p1[0]) * nx2 + (p[1] - p1[1]) * ny2) < 1.5);
+        const wt = inl.length; if (wt > bestW) { bestW = wt; bestIn = inl; }
+      }
+      if (!bestIn || bestIn.length < Math.max(6, pts.length * 0.35)) return null;
+      const L = fitLine(bestIn);
+      // on garde la droite ajustée seulement si elle suit un bord plus net que le côté de départ
+      const R0 = { x: a[0], y: a[1], nx: -ty, ny: tx };
+      lines.push(energy(L, a, b, G, w, h) >= energy(R0, a, b, G, w, h) * 0.97 ? L : R0);
+    }
+    const out = [];
+    for (let s = 0; s < 4; s++) { const p = meet(lines[(s + 3) % 4], lines[s]); if (!p) return null; out.push(p); }
+    for (let s = 0; s < 4; s++) if (Math.hypot(out[s][0] - q[s][0], out[s][1] - q[s][1]) > Math.max(w, h) * 0.06) return null;
+    return out;
+  }
+  function energy(L, a, b, G, w, h) {
+    let e = 0, n = 0;
+    for (let t = 0.1; t <= 0.9; t += 0.04) {
+      let px = a[0] + (b[0] - a[0]) * t, py = a[1] + (b[1] - a[1]) * t; const d = (px - L.x) * L.nx + (py - L.y) * L.ny;
+      px -= d * L.nx; py -= d * L.ny; let m = 0;
+      for (let o = -1; o <= 1; o++) { const x = Math.round(px + L.nx * o), y = Math.round(py + L.ny * o);
+        if (x >= 0 && y >= 0 && x < w && y < h) m = Math.max(m, G.mag[y * w + x]); }
+      e += m; n++;
+    }
+    return e / n;
+  }
+  function fitLine(pts) {
+    let sw = 0, mx = 0, my = 0; for (const [x, y, k] of pts) { sw += k; mx += x * k; my += y * k; } mx /= sw; my /= sw;
+    let sxx = 0, sxy = 0, syy = 0; for (const [x, y, k] of pts) { const dx = x - mx, dy = y - my; sxx += k * dx * dx; sxy += k * dx * dy; syy += k * dy * dy; }
+    const th = 0.5 * Math.atan2(2 * sxy, sxx - syy); return { x: mx, y: my, nx: -Math.sin(th), ny: Math.cos(th) };
+  }
+  function meet(A, B) {
+    const det = A.nx * B.ny - A.ny * B.nx; if (Math.abs(det) < 1e-6) return null;
+    const ca = A.nx * A.x + A.ny * A.y, cb = B.nx * B.x + B.ny * B.y;
+    return [(ca * B.ny - A.ny * cb) / det, (A.nx * cb - ca * B.nx) / det];
+  }
+  // Note : part du contour réellement présente le long des 4 côtés.
+  function support(q, G, w, h, T) {
+    let worst = 1, tot = 0;
+    for (let s = 0; s < 4; s++) {
+      const a = q[s], b = q[(s + 1) % 4], len = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(12, Math.round(len / 3));
+      let hit = 0;
+      for (let k = 1; k < n; k++) {
+        const px = a[0] + (b[0] - a[0]) * k / n, py = a[1] + (b[1] - a[1]) * k / n; let m = 0;
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const x = Math.round(px + dx), y = Math.round(py + dy);
+          if (x >= 0 && y >= 0 && x < w && y < h && G.mag[y * w + x] > m) m = G.mag[y * w + x]; }
+        if (m > T) hit++;
+      }
+      const f = hit / (n - 1); worst = Math.min(worst, f); tot += f;
+    }
+    return { worst, mean: tot / 4 };
+  }
+  function plausible(q, w, h) {
+    const A = polyArea(q); if (A < w * h * 0.06) return false;
+    for (let i = 0; i < 4; i++) { const a = q[(i + 3) % 4], b = q[i], c = q[(i + 1) % 4];
+      const v1 = [a[0] - b[0], a[1] - b[1]], v2 = [c[0] - b[0], c[1] - b[1]];
+      const cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (Math.hypot(...v1) * Math.hypot(...v2));
+      if (Math.abs(cos) > 0.6) return false; // angles entre 53° et 127°
+      if (cross(a, b, c) > 0 !== cross(q[3], q[0], q[1]) > 0) return false; }
+    return true;
+  }
+  // un côté collé au bord de la photo n'est en général pas un bord de feuille
+  function onFrame(q, w, h) {
+    const m = Math.max(w, h) * 0.015;
+    for (let s = 0; s < 4; s++) { const a = q[s], b = q[(s + 1) % 4];
+      if ((a[0] < m && b[0] < m) || (a[1] < m && b[1] < m) || (a[0] > w - m && b[0] > w - m) || (a[1] > h - m && b[1] > h - m)) return true; }
+    return false;
+  }
+  function detect(src) {
+    const sm = scaled(src, DW), w = sm.width, h = sm.height, N = w * h, d = ctx2d(sm).getImageData(0, 0, w, h).data;
+    const G = gradients(d, w, h), cand = [];
+    // 1) contours fermés, à plusieurs seuils
+    for (const qt of [0.6, 0.7, 0.8, 0.88, 0.94]) { const T = quantile(G.mag, qt); if (T > 3) components(regionsFromEdges(G.mag, w, h, T, 1), w, h, N * 0.06, cand); }
+    // 2) zones claires ou sombres (seuil d'Otsu), utile quand la feuille touche presque le bord
+    const g = new Uint8ClampedArray(N); for (let i = 0; i < N; i++) g[i] = G.L[i];
+    const t = otsu(g);
+    for (const bright of [true, false]) { const m = new Uint8Array(N); for (let i = 0; i < N; i++) m[i] = (g[i] > t) === bright ? 1 : 0; components(m, w, h, N * 0.06, cand); }
+    const T = Math.max(4, quantile(G.mag, 0.65)), Tn = Math.max(T * 1.5, quantile(G.mag, 0.5) * 4); let best = null;
+    for (const c of cand) {
+      if (!plausible(c, w, h)) continue;
+      let q = c, sp = support(c, G, w, h, T);
+      const r = refine(c, G, w, h, Tn);
+      if (r && plausible(r, w, h)) { const s2 = support(r, G, w, h, T); if (s2.mean >= sp.mean - 0.02) { q = r; sp = s2; } }
+
+      if (sp.worst < 0.6) continue;
+      const score = sp.mean * sp.worst ** 3 * Math.sqrt(polyArea(q) / N) * (onFrame(q, w, h) ? 0.3 : 1);
+      if (!best || score > best.score) best = { score, q };
     }
     if (!best) return null;
     // léger retrait vers l'intérieur pour ne pas garder de liseré de fond
-    const k = src.width / w, q = order(best.q), cx = q.reduce((s, p) => s + p[0], 0) / 4, cy = q.reduce((s, p) => s + p[1], 0) / 4;
-    return q.map(([x, y]) => [x + (cx - x) * 0.012, y + (cy - y) * 0.012])
+    const k = src.width / w, q = best.q, cx = q.reduce((s, p) => s + p[0], 0) / 4, cy = q.reduce((s, p) => s + p[1], 0) / 4;
+    return q.map(([x, y]) => [x + (cx - x) * 0.006, y + (cy - y) * 0.006])
       .map(([x, y]) => [Math.min(src.width, Math.max(0, x * k)), Math.min(src.height, Math.max(0, y * k))]);
   }
 
@@ -143,9 +292,38 @@ const Imaging = (() => {
     return solve(A, b);
   }
   const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-  function warp(src, q) {
-    let W = Math.max(dist(q[0], q[1]), dist(q[3], q[2])), H = Math.max(dist(q[0], q[3]), dist(q[1], q[2]));
-    const s = Math.min(1, MAX / Math.max(W, H)); W = Math.max(8, Math.round(W * s)); H = Math.max(8, Math.round(H * s));
+  // Proportions réelles de la feuille, retrouvées malgré la perspective (modèle de caméra, Zhang et He),
+  // puis alignées sur un format courant : A4 (1,414), lettre US (1,294), carte d'identité ou bancaire (1,586).
+  const FORMATS = [{ r: Math.SQRT2, tol: 0.07 }, { r: 85.6 / 53.98, tol: 0.05 }, { r: 11 / 8.5, tol: 0.035 }];
+  function trueRatio(q, w, h) {
+    const c = p => [p[0] - w / 2, p[1] - h / 2, 1];
+    const m1 = c(q[0]), m2 = c(q[1]), m3 = c(q[3]), m4 = c(q[2]); // haut-g, haut-d, bas-g, bas-d
+    const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const k2 = dot(cr(m1, m4), m3) / dot(cr(m2, m4), m3), k3 = dot(cr(m1, m4), m2) / dot(cr(m3, m4), m2);
+    const n2 = m2.map((v, i) => k2 * v - m1[i]), n3 = m3.map((v, i) => k3 * v - m1[i]);
+    const sides = () => (dist(q[0], q[1]) + dist(q[3], q[2])) / (dist(q[0], q[3]) + dist(q[1], q[2]));
+    if (Math.abs(n2[2]) < 1e-4 || Math.abs(n3[2]) < 1e-4) return sides(); // vue de face : pas de perspective
+    let f2 = -(n2[0] * n3[0] + n2[1] * n3[1]) / (n2[2] * n3[2]);
+    const L = Math.max(w, h);
+    if (!(f2 > (0.4 * L) ** 2 && f2 < (3 * L) ** 2)) f2 = (0.8 * L) ** 2; // focale peu fiable : valeur d'un téléphone
+    const r = Math.sqrt((n2[0] ** 2 + n2[1] ** 2 + n2[2] ** 2 * f2) / (n3[0] ** 2 + n3[1] ** 2 + n3[2] ** 2 * f2));
+    return isFinite(r) && r > 0.1 && r < 10 ? r : sides();
+  }
+  // Taille de sortie [largeur, hauteur]. mode 'id' : toujours au format carte.
+  function outSize(q, src, mode) {
+    const w0 = Math.max(dist(q[0], q[1]), dist(q[3], q[2])), h0 = Math.max(dist(q[0], q[3]), dist(q[1], q[2]));
+    let r = trueRatio(q, src.width, src.height); // largeur / hauteur
+    const land = r >= 1, long = land ? r : 1 / r;
+    let snap = long;
+    if (mode === 'id') snap = FORMATS[1].r;
+    else for (const F of FORMATS) if (Math.abs(long / F.r - 1) < F.tol) { snap = F.r; break; }
+    r = land ? snap : 1 / snap;
+    let L = Math.max(w0, h0); L = Math.min(L, MAX);
+    return land ? [Math.round(L), Math.round(L / r)] : [Math.round(L * r), Math.round(L)];
+  }
+  function warp(src, q, mode) {
+    let [W, H] = outSize(q, src, mode); W = Math.max(8, W); H = Math.max(8, H);
     const m = homography([[0, 0], [W, 0], [W, H], [0, H]], q);
     const sw = src.width, sh = src.height, sd = ctx2d(src).getImageData(0, 0, sw, sh).data;
     const out = canvas(W, H), oc = ctx2d(out), od = oc.createImageData(W, H), o = od.data;
@@ -271,5 +449,5 @@ const Imaging = (() => {
 
   const FILTERS = [['orig', 'Original'], ['light', 'Éclaircir'], ['magic', 'Amélioré'], ['clarte', '✦ Clarté+'], ['noshadow', 'Sans ombre'],
     ['nowm', 'Sans filigrane'], ['gray', 'Gris'], ['bw', 'N&B'], ['eco', 'Éco'], ['invert', 'Inverser']];
-  return { load, scaled, rotate, detect, order, warp, apply, toBlob, thumb, canvas, FILTERS };
+  return { load, scaled, rotate, detect, order, warp, outSize, trueRatio, apply, toBlob, thumb, canvas, FILTERS };
 })();
