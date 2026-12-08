@@ -266,21 +266,22 @@ async function docSheet(doc) {
   docsAction(a, [doc]);
 }
 // Appui long d'environ une demi-seconde ; un léger glissement (défilement) l'annule.
-function longPress(list, onLong) {
+function longPress(list, onLong, item = 'li') {
   let t = 0, x0 = 0, y0 = 0, fired = false;
   list.addEventListener('pointerdown', e => {
-    const li = e.target.closest('li'); if (!li || S.sel) return;
+    const li = e.target.closest(item); if (!li || S.sel || S.reorder) return;
     fired = false; x0 = e.clientX; y0 = e.clientY; clearTimeout(t);
     t = setTimeout(() => { fired = true; if (navigator.vibrate) navigator.vibrate(15); li.classList.add('pressed'); setTimeout(() => li.classList.remove('pressed'), 250); onLong(li); }, 480);
   });
   list.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > 10) clearTimeout(t); });
   for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(ev, () => clearTimeout(t));
-  list.addEventListener('contextmenu', e => { if (e.target.closest('li')) e.preventDefault(); }); // pas le menu du navigateur
+  list.addEventListener('contextmenu', e => { if (e.target.closest(item)) e.preventDefault(); }); // pas le menu du navigateur
   // le clic qui suit un appui long ne doit pas ouvrir le document
   list.addEventListener('click', e => { if (fired) { fired = false; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
 }
 longPress($('docList'), li => { const d = S.docs.find(x => x.id === li.dataset.id); if (d) docSheet(d); });
 longPress($('folderList'), li => folderSheet(li.dataset.f));
+longPress($('pages'), el => pageMenu([...$('pages').children].indexOf(el)), '.page');
 
 // ---------- import / capture ----------
 for (const inp of document.querySelectorAll('[data-import]')) inp.addEventListener('change', async () => {
@@ -574,7 +575,7 @@ async function openDoc(doc) {
   $('reorderBar').hidden = !ro;
   $('pages').innerHTML = doc.pages.map((p, i) => `<div class="page"><img alt="Page ${i + 1}"><span class="n">${i + 1}</span>` + (ro
     ? (i > 0 ? `<button class="up" data-i="${i}" aria-label="Déplacer la page ${i + 1} avant">←</button>` : '') + (i < n - 1 ? `<button class="dn" data-i="${i}" aria-label="Déplacer la page ${i + 1} après">→</button>` : '')
-    : `<button class="x" data-i="${i}" aria-label="Supprimer la page ${i + 1}">×</button>`) + `</div>`).join('');
+    : '') + `</div>`).join('');
   const imgs = $('pages').querySelectorAll('img');
   for (let i = 0; i < doc.pages.length; i++) {
     try { const u = URL.createObjectURL(await Vault.getImage(doc.pages[i].id)); S.urls.push(u); if (imgs[i]) imgs[i].src = u; } catch { /* page illisible */ }
@@ -590,13 +591,14 @@ $('pages').onclick = async e => {
     await saveDoc(S.doc); return openDoc(S.doc);
   }
   if (!b) { if (S.reorder) return; const pg = e.target.closest('.page'); if (pg) openEditor([...$('pages').children].indexOf(pg)); return; }
-  const i = +b.dataset.i;
+};
+async function deletePage(i) {
   if (!(await dialog(`Supprimer la page ${i + 1} ?`, { ok: 'Supprimer', danger: true }))) return;
   const [p] = S.doc.pages.splice(i, 1); await Vault.deleteImage(p.id); if (p.orig) await Vault.deleteImage(p.id + '_o');
   if (!S.doc.pages.length) { await Vault.deleteDoc(S.doc); S.docs = S.docs.filter(d => d !== S.doc); goLibrary(); return; }
   if (i === 0) S.doc.thumb = Imaging.thumb(await blobToCanvas(await Vault.getImage(S.doc.pages[0].id)));
   await saveDoc(S.doc); openDoc(S.doc);
-};
+}
 $('docTitle').addEventListener('change', async () => {
   const t = $('docTitle').value.trim(); if (!t) { $('docTitle').value = S.doc.title; return; }
   S.doc.title = t; await saveDoc(S.doc); toast('Nom modifié');
@@ -742,7 +744,7 @@ async function refreshThumb(doc) {
 // ---------- pages : pivoter, déplacer, extraire, signer ----------
 async function pageMenu(i) {
   const doc = S.doc, n = doc.pages.length, p = doc.pages[i];
-  const items = [{ label: 'Pivoter d’un quart de tour', value: 'rot' }];
+  const items = [{ label: 'Modifier la page (rogner, filtres, annoter…)', value: 'edit' }, { label: 'Pivoter d’un quart de tour', value: 'rot' }];
   if (i > 0) items.push({ label: '← Déplacer avant', value: 'left' });
   if (i < n - 1) items.push({ label: 'Déplacer après →', value: 'right' });
   items.push({ label: 'Signer cette page', value: 'sign' });
@@ -753,7 +755,8 @@ async function pageMenu(i) {
 }
 async function pageMenuAction(i, a) {
   const doc = S.doc, p = doc.pages[i];
-  if (a === 'del') return $('pages').children[i].querySelector('.x').click();
+  if (a === 'del') return deletePage(i);
+  if (a === 'edit') return openEditor(i);
   if (a === 'sign') return startSign(p);
   busy(true);
   try {
@@ -1171,6 +1174,7 @@ async function openEditor(i, tab = 'img') {
     editSet(await Imaging.load(await Vault.getImage(E.page.id)));
     $('editTitle').textContent = `Page ${i + 1} sur ${S.doc.pages.length}`;
     busy(false); show('edit'); editTab(tab); editTool(null);
+    if (S.doc.pages.length > 1) editNote('Glissez vers la gauche ou la droite pour changer de page.');
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
 }
 function editTab(tab) {
@@ -1345,6 +1349,27 @@ async function editSave(back = true) {
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
 }
 $('editAll').onchange = () => { E.all = $('editAll').checked; };
+// Glisser vers la gauche ou la droite : page suivante ou précédente (quand aucun outil n'est choisi).
+{
+  let x0 = null, y0 = 0;
+  const st = $('editStage');
+  st.addEventListener('pointerdown', e => { x0 = E.tool ? null : e.clientX; y0 = e.clientY; });
+  st.addEventListener('pointermove', e => { if (x0 !== null) ecv.style.transform = `translateX(${(e.clientX - x0) * 0.6}px)`; });
+  const end = async e => {
+    if (x0 === null) return; const dx = e.clientX - x0, dy = e.clientY - y0; x0 = null;
+    const j = E.i + (dx < 0 ? 1 : -1);
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5 || j < 0 || j >= S.doc.pages.length) {
+      ecv.animate([{ transform: ecv.style.transform || 'none' }, { transform: 'none' }], { duration: 150 }); ecv.style.transform = '';
+      if (Math.abs(dx) >= 60 && (j < 0 || j >= S.doc.pages.length)) toast(j < 0 ? 'Première page' : 'Dernière page', 1200);
+      return;
+    }
+    ecv.style.transform = '';
+    if (E.dirty || (E.all && E.filter)) await editSave(false); // les retouches de la page sont gardées
+    await openEditor(j);
+    ecv.animate([{ transform: `translateX(${dx < 0 ? 60 : -60}px)`, opacity: 0.3 }, { transform: 'none', opacity: 1 }], { duration: 180 });
+  };
+  st.addEventListener('pointerup', end); st.addEventListener('pointercancel', () => { x0 = null; ecv.style.transform = ''; });
+}
 $('editSave').onclick = () => (E.dirty || (E.all && E.filter) ? editSave() : openDoc(S.doc));
 $('editCancel').onclick = async () => {
   if (E.dirty && !(await dialog('Abandonner les modifications de cette page ?', { ok: 'Abandonner', danger: true }))) return;

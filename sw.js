@@ -1,5 +1,5 @@
 // Fonctionnement hors ligne : l'application et ses modules sont mis en cache.
-const CACHE = 'feuillo-v7';
+const CACHE = 'feuillo-v8';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/vault.js', 'js/platform.js', 'js/imaging.js', 'js/app.js',
   'vendor/jspdf.umd.min.js', 'vendor/tesseract.min.js', 'vendor/worker.min.js', 'icons/icon.svg', 'icons/icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
