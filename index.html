@@ -34,6 +34,7 @@
 <section id="library" class="screen" hidden>
   <header class="bar">
     <h2>Mes documents</h2>
+    <button class="icon-btn" id="libMenu" title="Plus d'options" aria-label="Plus d'options"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
     <button class="icon-btn" id="lockNow" title="Verrouiller" aria-label="Verrouiller">
       <svg viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V7a3 3 0 0 0-6 0z"/></svg>
     </button>
@@ -105,9 +106,7 @@
   <header class="bar">
     <button class="btn text" id="docBack">‹ Docs</button>
     <input id="docTitle" class="title-input" aria-label="Titre du document">
-    <button class="icon-btn" id="docDel" title="Supprimer le document" aria-label="Supprimer le document">
-      <svg viewBox="0 0 24 24"><path d="M9 3h6l1 2h4v2H4V5h4zm-3 6h12l-1 12H7z"/></svg>
-    </button>
+    <button class="icon-btn" id="docMenu" title="Plus d'options" aria-label="Plus d'options"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
   </header>
   <div class="pages" id="pages"></div>
   <div class="meta-row">
@@ -115,9 +114,17 @@
     <select id="docCat"></select>
   </div>
   <div class="meta-row">
+    <label for="ocrLang">Langues du texte</label>
+    <select id="ocrLang">
+      <option value="fra+eng">Français + anglais</option>
+      <option value="fra+ara">Français + arabe</option>
+      <option value="ara+eng">Arabe + anglais</option>
+    </select>
+  </div>
+  <div class="meta-row">
     <label for="expQ">Taille d'envoi</label>
     <select id="expQ">
-      <option value="compact">Compacte (recommandé pour e-mail)</option>
+      <option value="compact">Compacte (e-mail)</option>
       <option value="standard">Standard</option>
       <option value="high">Haute qualité</option>
     </select>
@@ -137,7 +144,38 @@
   </details>
 </section>
 
+<!-- Signature -->
+<section id="sign" class="screen dark" hidden>
+  <header class="bar">
+    <button class="btn text" id="signCancel">Annuler</button>
+    <h2 id="signTitle">Signer</h2>
+    <button class="btn text strong" id="signOk">Placer</button>
+  </header>
+  <p class="note">Signez avec le doigt dans le cadre blanc.</p>
+  <div class="stage"><canvas id="signPad" width="900" height="400" class="pad"></canvas></div>
+  <div class="tools">
+    <button class="btn tool" id="signClear">Effacer</button>
+    <button class="btn tool" id="signSaved" hidden>Ma signature enregistrée</button>
+  </div>
+</section>
+
+<!-- Placement de la signature -->
+<section id="place" class="screen dark" hidden>
+  <header class="bar">
+    <button class="btn text" id="placeCancel">Annuler</button>
+    <h2>Placer</h2>
+    <button class="btn text strong" id="placeOk">Appliquer</button>
+  </header>
+  <p class="note">Faites glisser la signature à l'endroit voulu.</p>
+  <div class="stage" id="placeStage"><canvas id="placeCanvas"></canvas><img id="placeSig" alt="Signature" class="sig"></div>
+  <div class="sliders more"><label>Taille <input type="range" id="sigSize" min="10" max="70" value="30"><output></output></label></div>
+</section>
+
 <!-- Fenêtre de dialogue et progression -->
+<dialog id="sheet" class="sheet"><form method="dialog"><h3 id="sheetTitle"></h3><div id="sheetBtns" class="sheet-btns"></div><button value="" class="btn ghost wide">Annuler</button></form></dialog>
+<dialog id="idNext"><p>Recto enregistré. Scannez maintenant le <b>verso</b> de la carte.</p><div class="dlg-btns"><button class="btn ghost" id="idSkip">Sans verso</button><label class="btn primary">Scanner le verso<input type="file" accept="image/*" capture="environment" hidden data-import></label></div></dialog>
+<input type="file" id="restoreIn" hidden>
+<input type="file" id="qrIn" accept="image/*" capture="environment" hidden>
 <div id="toast" class="toast" role="status" hidden></div>
 <div id="busy" class="busy" hidden><div class="busy-box"><div class="spin"></div><p id="busyTxt">Traitement…</p></div></div>
 <dialog id="dlg"><form method="dialog"><p id="dlgTxt"></p><input id="dlgIn" hidden maxlength="40"><div class="dlg-btns"><button value="no" class="btn ghost">Annuler</button><button value="yes" class="btn danger">Confirmer</button></div></form></dialog>
@@ -147,6 +185,7 @@
 <script src="js/vault.js" defer></script>
 <script src="js/platform.js" defer></script>
 <script src="js/imaging.js" defer></script>
+<script src="vendor/jsQR.js" defer></script>
 <script src="js/app.js" defer></script>
 </body>
 </html>

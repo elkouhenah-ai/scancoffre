@@ -110,3 +110,14 @@ dialog::backdrop{background:#0008}
 #adjust[data-mode=gray] .color-only,#adjust[data-mode=bw] .color-only,#adjust[data-mode=bw] label:has([data-o=sharp]){display:none}
 .show-pass{justify-self:start;font-size:14px;color:#cfe2dd;text-decoration:underline;min-height:36px}
 .meta-row label{min-width:104px}
+.sheet{width:min(420px,94vw)}
+.sheet h3{margin:0 0 12px;font-size:17px}
+.sheet-btns{display:grid;gap:8px;margin-bottom:10px;max-height:60vh;overflow:auto}
+.sheet-btns .btn{justify-content:flex-start;text-align:left;width:100%}
+.btn.wide{width:100%}
+.btn.ghost.danger-text{color:var(--danger)}
+.pad{background:#fff;border-radius:12px;touch-action:none;width:100%;max-width:900px;height:auto}
+#placeStage{touch-action:none}
+.sig{position:absolute;left:0;top:0;cursor:move;touch-action:none;outline:2px dashed var(--acc);outline-offset:4px}
+.page{cursor:pointer}
+.meta-row label{flex:0 0 118px}

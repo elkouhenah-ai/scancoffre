@@ -88,5 +88,46 @@ const Vault = (() => {
       return new Blob([await open_(b)], { type: 'image/jpeg' });
     },
     deleteImage: id => del('images', id),
+    removeDocRecord: id => del('docs', id),
+    async hasImage(id) { return !!(await get('images', id)); },
+
+    // ---------- sauvegarde ----------
+    // Fichier texte, une ligne JSON par élément, contenu resté chiffré avec le code actuel.
+    async backup() {
+      const m = await get('meta', 'vault'), parts = [];
+      const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+      parts.push(JSON.stringify({ app: 'scancoffre', v: 1, date: Date.now(), salt: b64(m.salt), iter: m.iter, check: { iv: b64(m.check.iv), ct: b64(new Uint8Array(m.check.ct)) } }) + '\n');
+      for (const store of ['docs', 'images']) {
+        const d = await open();
+        await new Promise((res, rej) => {
+          const r = d.transaction(store).objectStore(store).openCursor();
+          r.onsuccess = () => { const c = r.result; if (!c) return res();
+            parts.push(JSON.stringify({ s: store, k: c.key, iv: b64(c.value.iv), ct: b64(new Uint8Array(c.value.ct)) }) + '\n'); c.continue(); };
+          r.onerror = () => rej(r.error);
+        });
+      }
+      return new Blob(parts, { type: 'application/octet-stream' });
+    },
+    // Restaure une sauvegarde (même faite avec un autre code) et la fusionne au coffre ouvert.
+    async restore(text, pass, progress) {
+      const ub = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+      const lines = text.split('\n').filter(Boolean), h = JSON.parse(lines[0]);
+      if (h.app !== 'scancoffre') throw new Error('Ce fichier n\u2019est pas une sauvegarde ScanCoffre');
+      const base = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
+      const k2 = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: ub(h.salt), iterations: h.iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+      try { await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ub(h.check.iv) }, k2, ub(h.check.ct)); }
+      catch { throw new Error('Code de la sauvegarde incorrect'); }
+      const have = new Set((await tx('docs', 'readonly', st => st.getAllKeys())) || []);
+      let docs = 0;
+      for (let i = 1; i < lines.length; i++) {
+        const r = JSON.parse(lines[i]); if (r.s !== 'docs' && r.s !== 'images') continue;
+        if (r.s === 'docs' && have.has(r.k)) continue;
+        const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ub(r.iv) }, k2, ub(r.ct));
+        await put(r.s, r.k, await seal(plain));
+        if (r.s === 'docs') docs++;
+        if (progress) progress(i / (lines.length - 1));
+      }
+      return docs;
+    },
   };
 })();

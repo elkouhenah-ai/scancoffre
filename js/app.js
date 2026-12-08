@@ -25,10 +25,10 @@ function toast(msg, ms = 3200) {
 function busy(on, txt = 'Traitement…') { $('busy').hidden = !on; $('busyTxt').textContent = txt; }
 const tick = () => new Promise(r => setTimeout(r, 30)); // laisse l'écran se mettre à jour
 
-function dialog(text, { ok = 'Confirmer', danger = false, input = null } = {}) {
+function dialog(text, { ok = 'Confirmer', danger = false, input = null, password = false } = {}) {
   const d = $('dlg'), inp = $('dlgIn'), btn = d.querySelector('button[value=yes]');
   $('dlgTxt').textContent = text; btn.textContent = ok; btn.className = 'btn ' + (danger ? 'danger' : 'primary');
-  inp.hidden = input === null; inp.value = input || '';
+  inp.hidden = input === null; inp.value = input || ''; inp.type = password ? 'password' : 'text';
   return new Promise(res => {
     d.onclose = () => res(d.returnValue === 'yes' ? (input === null ? true : inp.value.trim()) : (input === null ? false : null));
     d.returnValue = ''; d.showModal(); if (input !== null) inp.focus();
@@ -115,7 +115,8 @@ $('docList').onclick = e => { const li = e.target.closest('li'); if (li) openDoc
 for (const inp of document.querySelectorAll('[data-import]')) inp.addEventListener('change', async () => {
   const files = [...inp.files]; inp.value = '';
   if (!files.length) return;
-  if ($('doc').hidden) {
+  if ($('idNext').open) $('idNext').close();
+  if ($('doc').hidden && !(S.idcard && S.idcard.parts.length)) {
     const now = Date.now();
     S.doc = { id: uid(), title: 'Scan ' + new Date(now).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }),
       cat: S.filter !== 'Tous' ? S.filter : 'Divers', created: now, updated: now, pages: [], thumb: '' };
@@ -181,7 +182,11 @@ $('cropRot').onclick = () => {
   const h = S.src.height; S.src = Imaging.rotate(S.src);
   S.quad = Imaging.order(S.quad.map(([x, y]) => [h - y, x])); drawCrop();
 };
-$('cropCancel').onclick = () => { S.src = null; nextFile(); };
+$('cropCancel').onclick = () => {
+  S.src = null;
+  if (S.idcard && S.idcard.parts.length) { $('idSkip').click(); return; }
+  S.idcard = null; nextFile();
+};
 $('cropOk').onclick = async () => {
   busy(true, 'Redressement…'); await tick();
   S.warped = Imaging.warp(S.src, S.quad);
@@ -218,16 +223,25 @@ $('adjBack').onclick = () => { show('crop'); drawCrop(); };
 $('adjOk').onclick = async () => {
   busy(true, 'Enregistrement chiffré…'); await tick();
   try {
-    const out = Imaging.apply(S.warped, S.mode, tuneOpts());
-    const blob = await Imaging.toBlob(out), id = uid();
-    await Vault.putImage(id, blob);
-    S.doc.pages.push({ id, w: out.width, h: out.height, ocr: '' });
-    if (S.doc.pages.length === 1) S.doc.thumb = Imaging.thumb(out);
-    await saveDoc(S.doc);
+    let out = Imaging.apply(S.warped, S.mode, tuneOpts());
     S.src = S.warped = S.preview = null;
-    busy(false); toast(`Page ${S.doc.pages.length} ajoutée`); nextFile();
+    if (S.idcard) {
+      S.idcard.parts.push(out);
+      if (S.idcard.parts.length < 2) { busy(false); $('idNext').showModal(); return; }
+      out = composeId(S.idcard.parts); S.idcard = null;
+    }
+    await addPageCanvas(out);
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
 };
+async function addPageCanvas(out) {
+  busy(true, 'Enregistrement chiffré…');
+  const blob = await Imaging.toBlob(out), id = uid();
+  await Vault.putImage(id, blob);
+  S.doc.pages.push({ id, w: out.width, h: out.height, ocr: '' });
+  if (S.doc.pages.length === 1) S.doc.thumb = Imaging.thumb(out);
+  await saveDoc(S.doc);
+  busy(false); toast(`Page ${S.doc.pages.length} ajoutée`); nextFile();
+}
 async function saveDoc(doc) {
   await Vault.saveDoc(doc);
   if (!S.docs.includes(doc)) S.docs.unshift(doc);
@@ -254,7 +268,8 @@ async function openDoc(doc) {
   }
 }
 $('pages').onclick = async e => {
-  const b = e.target.closest('.x'); if (!b) return;
+  const b = e.target.closest('.x');
+  if (!b) { const pg = e.target.closest('.page'); if (pg) pageMenu([...$('pages').children].indexOf(pg)); return; }
   const i = +b.dataset.i;
   if (!(await dialog(`Supprimer la page ${i + 1} ?`, { ok: 'Supprimer', danger: true }))) return;
   const [p] = S.doc.pages.splice(i, 1); await Vault.deleteImage(p.id);
@@ -277,16 +292,18 @@ $('docCat').onchange = async () => {
 };
 function goLibrary() { freeUrls(); S.doc = null; renderLibrary(); show('library'); }
 $('docBack').onclick = goLibrary;
-$('docDel').onclick = async () => {
+async function deleteDocAsk() {
   if (!(await dialog(`Supprimer définitivement « ${S.doc.title} » ?`, { ok: 'Supprimer', danger: true }))) return;
   await Vault.deleteDoc(S.doc); S.docs = S.docs.filter(d => d !== S.doc); goLibrary(); toast('Document supprimé');
-};
+}
 function blobToCanvas(blob) { return Imaging.load(blob); }
 
 // ---------- reconnaissance de texte ----------
 const abs = p => new URL(p, location.href).href;
-async function ocrWorker(log) {
-  if (!S.ocrWorker) S.ocrWorker = Tesseract.createWorker(['fra', 'eng'], 1, {
+async function ocrWorker(log, langs = 'fra+eng') {
+  if (S.ocrWorker && S.ocrLangs !== langs) { (await S.ocrWorker).terminate(); S.ocrWorker = null; }
+  S.ocrLangs = langs;
+  if (!S.ocrWorker) S.ocrWorker = Tesseract.createWorker(langs.split('+'), 1, {
     workerPath: abs('vendor/worker.min.js'), corePath: abs('vendor/core'), langPath: abs('vendor/lang'),
     logger: m => log && log(m),
   });
@@ -299,17 +316,20 @@ $('doOcr').onclick = async () => {
   busy(true, 'Chargement de la lecture de texte…');
   try {
     ocrLog = null;
-    const w = await ocrWorker(m => ocrLog && ocrLog(m));
+    const w = await ocrWorker(m => ocrLog && ocrLog(m), $('ocrLang').value);
     for (let i = 0; i < todo.length; i++) {
       const n = doc.pages.indexOf(todo[i]) + 1;
       ocrLog = m => { if (m.status === 'recognizing text') $('busyTxt').textContent = `Lecture page ${n} : ${Math.round(m.progress * 100)} %`; };
       $('busyTxt').textContent = `Lecture page ${n}…`;
-      const r = await w.recognize(await Vault.getImage(todo[i].id));
+      const r = await w.recognize(await Vault.getImage(todo[i].id), {}, { text: true, blocks: true });
       todo[i].ocr = (r.data.text || '').trim() || '(aucun texte trouvé)';
+      todo[i].words = wordsOf(r.data);
     }
+    const auto = autoClassify(doc);
     await saveDoc(doc); busy(false);
+    if (auto) toast(auto, 5000);
     if (S.doc === doc) { await openDoc(doc); $('ocrBox').open = true; }
-    toast('Texte reconnu et enregistré');
+    if (!auto) toast('Texte reconnu et enregistré');
   } catch (x) { busy(false); S.ocrWorker = null; toast('Lecture impossible : ' + x.message); }
 };
 $('copyTxt').onclick = async () => {
@@ -340,6 +360,7 @@ async function buildPdf(doc) {
     else pdf.addPage('a4', land ? 'l' : 'p');
     const k = Math.min(W / p.w, H / p.h), w = p.w * k, h = p.h * k;
     pdf.addImage(await blobToDataURL(await exportImage(p)), 'JPEG', (W - w) / 2, (H - h) / 2, w, h, undefined, 'NONE');
+    if (p.words && p.words.length) textLayer(pdf, p.words, k, (W - w) / 2, (H - h) / 2);
   }
   pdf.setProperties({ title: doc.title, creator: 'ScanCoffre' });
   return new File([pdf.output('blob')], fileName(doc.title) + '.pdf', { type: 'application/pdf' });
@@ -370,6 +391,286 @@ $('savePdf').onclick = async () => {
 };
 
 $('expQ').value = qPref();
+try { $('ocrLang').value = localStorage.getItem('ocrLang') || 'fra+eng'; } catch { /* pas de stockage */ }
+$('ocrLang').onchange = () => { try { localStorage.setItem('ocrLang', $('ocrLang').value); } catch { /* idem */ } };
+
+// ---------- menus ----------
+function sheet(title, items) {
+  const d = $('sheet');
+  $('sheetTitle').textContent = title;
+  $('sheetBtns').innerHTML = items.map((it, i) => `<button value="${i + 1}" class="btn ghost${it.danger ? ' danger-text' : ''}">${esc(it.label)}</button>`).join('');
+  return new Promise(res => {
+    d.onclose = () => { const v = +d.returnValue; res(v ? items[v - 1].value : null); };
+    d.returnValue = ''; d.showModal();
+  });
+}
+async function refreshThumb(doc) {
+  if (doc.pages.length) doc.thumb = Imaging.thumb(await Imaging.load(await Vault.getImage(doc.pages[0].id)));
+}
+
+// ---------- pages : pivoter, déplacer, extraire, signer ----------
+async function pageMenu(i) {
+  const doc = S.doc, n = doc.pages.length, p = doc.pages[i];
+  const items = [{ label: 'Pivoter d’un quart de tour', value: 'rot' }];
+  if (i > 0) items.push({ label: '← Déplacer avant', value: 'left' });
+  if (i < n - 1) items.push({ label: 'Déplacer après →', value: 'right' });
+  items.push({ label: 'Signer cette page', value: 'sign' });
+  if (n > 1) items.push({ label: 'Extraire dans un nouveau document', value: 'split' });
+  items.push({ label: 'Supprimer la page', value: 'del', danger: true });
+  const a = await sheet(`Page ${i + 1}`, items);
+  if (!a) return;
+  if (a === 'del') return $('pages').children[i].querySelector('.x').click();
+  if (a === 'sign') return startSign(p);
+  busy(true);
+  try {
+    if (a === 'rot') {
+      const c = Imaging.rotate(await Imaging.load(await Vault.getImage(p.id)));
+      await Vault.putImage(p.id, await Imaging.toBlob(c, 0.9));
+      p.w = c.width; p.h = c.height; p.words = null;
+    } else if (a === 'left' || a === 'right') {
+      const j = a === 'left' ? i - 1 : i + 1;
+      [doc.pages[i], doc.pages[j]] = [doc.pages[j], doc.pages[i]];
+    } else if (a === 'split') {
+      doc.pages.splice(i, 1);
+      const nd = { id: uid(), title: `${doc.title} (page ${i + 1})`, cat: doc.cat, created: Date.now(), updated: Date.now(), pages: [p], thumb: '' };
+      await refreshThumb(nd); await saveDoc(nd);
+      toast(`Page extraite dans « ${nd.title} »`);
+    }
+    if (a !== 'split' || i === 0) await refreshThumb(doc);
+    await saveDoc(doc); busy(false); openDoc(doc);
+  } catch (x) { busy(false); toast('Erreur : ' + x.message); }
+}
+
+$('docMenu').onclick = async () => {
+  const others = S.docs.filter(d => d !== S.doc);
+  const a = await sheet(S.doc.title, [
+    ...(others.length ? [{ label: 'Fusionner avec un autre document…', value: 'merge' }] : []),
+    { label: 'Supprimer le document', value: 'del', danger: true },
+  ]);
+  if (a === 'del') return deleteDocAsk();
+  if (a !== 'merge') return;
+  const o = await sheet('Ajouter à la fin de ce document :', others.map(d => ({ label: `${d.title} (${d.pages.length} p.)`, value: d })));
+  if (!o) return;
+  S.doc.pages.push(...o.pages);
+  await saveDoc(S.doc); await Vault.removeDocRecord(o.id);
+  S.docs = S.docs.filter(d => d !== o); openDoc(S.doc); toast('Documents fusionnés');
+};
+
+$('libMenu').onclick = async () => {
+  const a = await sheet('Options', [
+    { label: 'Scanner une carte (recto et verso sur une page)', value: 'id' },
+    { label: 'Lire un QR code', value: 'qr' },
+    { label: 'Sauvegarder le coffre (Drive, e-mail…)', value: 'backup' },
+    { label: 'Restaurer une sauvegarde', value: 'restore' },
+  ]);
+  if (a === 'id') { S.idcard = { parts: [] }; document.querySelector('#library label.big input').click(); }
+  else if (a === 'qr') $('qrIn').click();
+  else if (a === 'backup') backup();
+  else if (a === 'restore') $('restoreIn').click();
+};
+
+// ---------- carte d'identité : recto et verso, taille réelle, sur une page A4 ----------
+function composeId(parts) {
+  const DPI = 200, mm = v => Math.round(v / 25.4 * DPI), page = Imaging.canvas(mm(210), mm(297)), x = page.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, page.width, page.height);
+  const cw = mm(85.6);
+  parts.forEach((c, i) => {
+    if (c.height > c.width) c = Imaging.rotate(c); // une carte se pose à l'horizontale
+    const w = cw, h = Math.round(w * c.height / c.width);
+    const y = i === 0 ? mm(40) : mm(40) + mm(54) + mm(30);
+    x.drawImage(c, Math.round((page.width - w) / 2), y, w, h);
+  });
+  if (/^Scan /.test(S.doc.title)) { S.doc.title = 'Carte d’identité'; S.doc.cat = 'Identité'; }
+  return page;
+}
+$('idSkip').onclick = async () => {
+  $('idNext').close();
+  if (!S.idcard) return;
+  const out = composeId(S.idcard.parts); S.idcard = null;
+  await addPageCanvas(out);
+};
+
+// ---------- QR code ----------
+$('qrIn').onchange = async () => {
+  const f = $('qrIn').files[0]; $('qrIn').value = ''; if (!f) return;
+  busy(true, 'Recherche du QR code…'); await tick();
+  try {
+    const c = Imaging.scaled(await Imaging.load(f), 1400);
+    let txt = null;
+    if ('BarcodeDetector' in window) {
+      try { const r = await new BarcodeDetector({ formats: ['qr_code'] }).detect(c); if (r[0]) txt = r[0].rawValue; } catch { /* repli */ }
+    }
+    if (txt === null && window.jsQR) {
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height), r = jsQR(d.data, c.width, c.height);
+      if (r) txt = r.data;
+    }
+    busy(false);
+    if (txt === null) return toast('Aucun QR code trouvé. Rapprochez-vous et réessayez.');
+    const url = /^https?:\/\/\S+$/i.test(txt.trim());
+    const a = await sheet(txt.length > 300 ? txt.slice(0, 300) + '…' : txt, [
+      { label: 'Copier le texte', value: 'copy' }, ...(url ? [{ label: 'Ouvrir le lien', value: 'open' }] : []),
+    ]);
+    if (a === 'copy') { try { await navigator.clipboard.writeText(txt); toast('Copié'); } catch { toast('Copie refusée'); } }
+    if (a === 'open') window.open(txt.trim(), '_blank', 'noopener');
+  } catch (x) { busy(false); toast('Erreur : ' + x.message); }
+};
+
+// ---------- sauvegarde / restauration ----------
+async function backup() {
+  busy(true, 'Préparation de la sauvegarde…'); await tick();
+  try {
+    const blob = await Vault.backup(), d = new Date();
+    const name = `ScanCoffre-sauvegarde-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.txt`;
+    const f = new File([blob], name, { type: 'text/plain' });
+    busy(false);
+    const r = await Platform.share([f], 'Sauvegarde ScanCoffre');
+    if (r !== 'cancel') toast(`Sauvegarde de ${fmtSize(f.size)} prête. Elle reste chiffrée avec votre code.`, 5000);
+  } catch (x) { busy(false); toast('Erreur : ' + x.message); }
+}
+$('restoreIn').onchange = async () => {
+  const f = $('restoreIn').files[0]; $('restoreIn').value = ''; if (!f) return;
+  const pass = await dialog('Code secret utilisé lors de cette sauvegarde :', { ok: 'Restaurer', input: '', password: true });
+  if (!pass) return;
+  busy(true, 'Restauration…'); await tick();
+  try {
+    const n = await Vault.restore(await f.text(), pass, r => { $('busyTxt').textContent = `Restauration : ${Math.round(r * 100)} %`; });
+    S.docs = await Vault.listDocs(); busy(false); renderLibrary();
+    toast(n ? `${n} document${n > 1 ? 's' : ''} restauré${n > 1 ? 's' : ''}` : 'Rien de nouveau : ces documents étaient déjà là');
+  } catch (x) { busy(false); toast(x.message, 5000); }
+};
+
+// ---------- texte : positions des mots, PDF consultable, classement auto ----------
+function wordsOf(data) {
+  const out = [];
+  for (const b of data.blocks || []) for (const pa of b.paragraphs || []) for (const l of pa.lines || []) for (const w of l.words || []) {
+    if (w.confidence > 30 && w.text.trim()) out.push([w.bbox.x0, w.bbox.y0, w.bbox.x1, w.bbox.y1, w.text.trim()]);
+  }
+  return out;
+}
+const WINANSI = /^[ -~ -ÿ€‘’“”–—…Œœ]+$/;
+function textLayer(pdf, words, k, ox, oy) {
+  pdf.setFont('helvetica', 'normal');
+  for (const [x0, y0, x1, y1, t] of words) {
+    if (!WINANSI.test(t)) continue; // les polices standard du PDF ne couvrent pas l'arabe
+    const h = (y1 - y0) * k, w = (x1 - x0) * k; if (h <= 0 || w <= 0) continue;
+    pdf.setFontSize(Math.max(1, h / 0.3528 * 0.9));
+    const nat = pdf.getTextWidth(t); if (!nat) continue;
+    pdf.text(t, ox + x0 * k, oy + y1 * k - h * 0.18, { renderingMode: 'invisible', horizontalScale: w / nat });
+  }
+}
+const CAT_WORDS = {
+  'Factures': ['facture', 'invoice', 'montant ttc', 'total ttc', 'net a payer', 'echeance', 'lydec', 'redal', 'amendis', 'onee', 'iam', 'inwi', 'orange'],
+  'Banque': ['banque', 'iban', 'rib', 'releve de compte', 'virement', 'credit', 'attijariwafa', 'bmce', 'cih', 'banque populaire', 'societe generale', 'bnp'],
+  'Impôts': ['impot', 'dgi', 'dgfip', 'fiscal', 'taxe', 'avis d’imposition', 'avis d\'imposition', 'declaration de revenus'],
+  'Santé': ['ordonnance', 'medecin', 'docteur', 'pharmacie', 'mutuelle', 'cnss', 'cnops', 'amo', 'cpam', 'hopital', 'clinique', 'analyses'],
+  'Identité': ['carte nationale', 'royaume du maroc', 'passeport', 'passport', 'permis de conduire', 'titre de sejour', 'nationalite', 'date de naissance'],
+  'Travail': ['contrat de travail', 'bulletin de paie', 'fiche de paie', 'salaire', 'employeur', 'attestation de travail'],
+  'Maison': ['bail', 'loyer', 'locataire', 'quittance', 'syndic', 'assurance habitation', 'electricite', 'eau potable'],
+};
+function autoClassify(doc) {
+  const txt = norm(doc.pages.map(p => p.ocr || '').join(' ')), msg = [];
+  if ((doc.cat || 'Divers') === 'Divers') {
+    let best = null, score = 0;
+    for (const [c, ws] of Object.entries(CAT_WORDS)) {
+      const sc = ws.reduce((s, w) => s + (new RegExp('\\b' + norm(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(txt) ? 1 : 0), 0);
+      if (sc > score) { score = sc; best = c; }
+    }
+    if (best) { doc.cat = best; msg.push(`classé dans « ${best} »`); }
+  }
+  if (/^Scan \d/.test(doc.title)) {
+    const line = (doc.pages[0].ocr || '').split('\n').map(l => l.trim())
+      .find(l => l.length >= 4 && l.length <= 60 && (l.match(/\p{L}/gu) || []).length >= 4);
+    if (line) {
+      doc.title = line === line.toUpperCase() ? line.charAt(0) + line.slice(1).toLowerCase() : line;
+      msg.push(`renommé « ${doc.title} »`);
+    }
+  }
+  return msg.length ? 'Texte reconnu, ' + msg.join(' et ') + '. Vous pouvez modifier.' : '';
+}
+
+// ---------- signature ----------
+const pad = $('signPad'), pctx = pad.getContext('2d');
+let inked = false;
+function clearPad() { pctx.clearRect(0, 0, pad.width, pad.height); inked = false; }
+{
+  let last = null;
+  const pos = e => { const r = pad.getBoundingClientRect(); return [(e.clientX - r.left) * pad.width / r.width, (e.clientY - r.top) * pad.height / r.height]; };
+  pad.addEventListener('pointerdown', e => { pad.setPointerCapture(e.pointerId); last = pos(e); e.preventDefault(); });
+  pad.addEventListener('pointermove', e => {
+    if (!last) return; const p = pos(e);
+    pctx.strokeStyle = '#13204d'; pctx.lineWidth = 6; pctx.lineCap = pctx.lineJoin = 'round';
+    pctx.beginPath(); pctx.moveTo(...last); pctx.lineTo(...p); pctx.stroke(); last = p; inked = true;
+  });
+  const up = () => { last = null; };
+  pad.addEventListener('pointerup', up); pad.addEventListener('pointercancel', up);
+}
+async function startSign(p) {
+  S.signPage = p; clearPad();
+  $('signSaved').hidden = !(await Vault.hasImage('signature'));
+  show('sign');
+}
+$('signClear').onclick = clearPad;
+$('signCancel').onclick = () => openDoc(S.doc);
+function inkCrop() {
+  const d = pctx.getImageData(0, 0, pad.width, pad.height).data;
+  let x0 = pad.width, y0 = pad.height, x1 = -1, y1 = -1;
+  for (let y = 0; y < pad.height; y++) for (let x = 0; x < pad.width; x++) if (d[(y * pad.width + x) * 4 + 3] > 20) {
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  const m = 8, c = Imaging.canvas(x1 - x0 + 2 * m, y1 - y0 + 2 * m);
+  c.getContext('2d').drawImage(pad, x0 - m, y0 - m, c.width, c.height, 0, 0, c.width, c.height);
+  return c;
+}
+$('signOk').onclick = async () => {
+  if (!inked) return toast('Dessinez d’abord votre signature');
+  const c = inkCrop(), blob = await new Promise(r => c.toBlob(r, 'image/png'));
+  await Vault.putImage('signature', blob);
+  placeSig(blob);
+};
+$('signSaved').onclick = async () => placeSig(await Vault.getImage('signature'));
+let sigPos = { x: 0.55, y: 0.8 };
+async function placeSig(blob) {
+  const page = await Imaging.load(await Vault.getImage(S.signPage.id)), cv = $('placeCanvas');
+  cv.width = page.width; cv.height = page.height; cv.getContext('2d').drawImage(page, 0, 0);
+  S.placePage = page;
+  const img = $('placeSig'); if (img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+  img.src = URL.createObjectURL(blob);
+  await img.decode().catch(() => {});
+  show('place'); requestAnimationFrame(layoutSig);
+}
+function layoutSig() {
+  const cv = $('placeCanvas'), r = cv.getBoundingClientRect(), sr = $('placeStage').getBoundingClientRect(), img = $('placeSig');
+  const w = r.width * $('sigSize').value / 100;
+  img.style.width = w + 'px';
+  img.style.left = (r.left - sr.left + sigPos.x * r.width - w / 2) + 'px';
+  img.style.top = (r.top - sr.top + sigPos.y * r.height - img.offsetHeight / 2) + 'px';
+  $('sigSize').nextElementSibling.textContent = $('sigSize').value + ' %';
+}
+$('sigSize').oninput = layoutSig;
+{
+  const img = $('placeSig'); let drag = false;
+  img.addEventListener('pointerdown', e => { drag = true; img.setPointerCapture(e.pointerId); e.preventDefault(); });
+  img.addEventListener('pointermove', e => {
+    if (!drag) return; const r = $('placeCanvas').getBoundingClientRect();
+    sigPos = { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
+    layoutSig();
+  });
+  img.addEventListener('pointerup', () => { drag = false; });
+}
+$('placeCancel').onclick = () => openDoc(S.doc);
+$('placeOk').onclick = async () => {
+  busy(true, 'Signature de la page…'); await tick();
+  try {
+    const page = S.placePage, x = page.getContext('2d'), img = $('placeSig');
+    const w = page.width * $('sigSize').value / 100, h = w * img.naturalHeight / img.naturalWidth;
+    x.globalCompositeOperation = 'multiply';
+    x.drawImage(img, sigPos.x * page.width - w / 2, sigPos.y * page.height - h / 2, w, h);
+    await Vault.putImage(S.signPage.id, await Imaging.toBlob(page, 0.9));
+    if (S.doc.pages[0] === S.signPage) await refreshThumb(S.doc);
+    await saveDoc(S.doc); S.placePage = null; busy(false); openDoc(S.doc); toast('Page signée');
+  } catch (x) { busy(false); toast('Erreur : ' + x.message); }
+};
+
 $('expQ').onchange = () => { try { localStorage.setItem('exportQ', $('expQ').value); } catch {} };
 
 // ---------- démarrage ----------
