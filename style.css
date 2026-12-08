@@ -221,3 +221,5 @@ dialog::backdrop{background:#0008}
 .lock .shared{margin-top:14px;color:var(--acc);font-weight:700}
 #sortBtn svg,#viewBtn svg,#selBtn svg{fill:none}
 .listhead .icon-btn{color:var(--ink)}
+.doc-list li,.folder-list li{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;transition:transform .15s}
+.doc-list li.pressed,.folder-list li.pressed{transform:scale(.97)}

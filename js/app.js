@@ -158,20 +158,33 @@ $('newFolder').onclick = async () => {
   if (allFolders().some(f => norm(f) === norm(n))) return toast('Ce dossier existe déjà');
   S.folders.push(n); await saveFolders(); S.folder = n; renderLibrary(); toast(`Dossier « ${n} » créé`);
 };
-$('folderMenu').onclick = async () => {
-  const f = S.folder, docs = S.docs.filter(d => d.folder === f);
-  const a = await sheet(f, [{ label: 'Renommer le dossier', value: 'ren' },
-    { label: docs.length ? 'Supprimer le dossier (les documents restent dans « Tout »)' : 'Supprimer le dossier', value: 'del', danger: true }]);
-  if (a === 'ren') {
+async function folderAction(f, a) {
+  const docs = S.docs.filter(d => d.folder === f);
+  if (a === 'open') { S.folder = f; S.filter = 'Tous'; renderLibrary(); window.scrollTo(0, 0); }
+  else if (a === 'share') { if (!docs.length) return toast('Ce dossier est vide'); await docsAction('share', docs, f); }
+  else if (a === 'ren') {
     const n = await dialog('Nouveau nom du dossier', { ok: 'Renommer', input: f });
     if (!n || n === f) return;
     if (allFolders().some(x => x !== f && norm(x) === norm(n))) return toast('Ce dossier existe déjà');
     busy(true, 'Renommage…'); for (const d of docs) { d.folder = n; await Vault.saveDoc(d); }
-    S.folders = S.folders.filter(x => x !== f).concat(n); await saveFolders(); busy(false); S.folder = n; renderLibrary();
+    S.folders = S.folders.filter(x => x !== f).concat(n); await saveFolders(); busy(false); if (S.folder === f) S.folder = n; renderLibrary();
   } else if (a === 'del') {
+    if (!(await dialog(docs.length ? `Supprimer le dossier « ${f} » ? Ses ${docs.length} document${docs.length > 1 ? 's' : ''} restent dans « Tout ».` : `Supprimer le dossier « ${f} » ?`, { ok: 'Supprimer', danger: true }))) return;
     busy(true, 'Suppression du dossier…'); for (const d of docs) { delete d.folder; await Vault.saveDoc(d); }
-    S.folders = S.folders.filter(x => x !== f); await saveFolders(); busy(false); S.folder = ''; renderLibrary(); toast('Dossier supprimé');
+    S.folders = S.folders.filter(x => x !== f); await saveFolders(); busy(false); if (S.folder === f) S.folder = ''; renderLibrary(); toast('Dossier supprimé');
   }
+}
+async function folderSheet(f) {
+  if (f === SIGNED) { const n = S.docs.filter(d => d.signed); const a = await sheet('Documents signés', [{ label: 'Ouvrir', value: 'open' }, { label: `Partager les ${n.length} PDF`, value: 'share' }]);
+    if (a === 'open') { S.folder = SIGNED; renderLibrary(); } else if (a === 'share') docsAction('share', n, 'Documents signés'); return; }
+  const n = S.docs.filter(d => d.folder === f).length;
+  const a = await sheet(f, [{ label: 'Ouvrir', value: 'open' }, ...(n ? [{ label: `Partager (${n} PDF)`, value: 'share' }] : []),
+    { label: 'Renommer', value: 'ren' }, { label: 'Supprimer le dossier', value: 'del', danger: true }]);
+  if (a) folderAction(f, a);
+}
+$('folderMenu').onclick = async () => {
+  const a = await sheet(S.folder, [{ label: 'Partager le dossier', value: 'share' }, { label: 'Renommer le dossier', value: 'ren' }, { label: 'Supprimer le dossier', value: 'del', danger: true }]);
+  if (a) folderAction(S.folder, a);
 };
 $('sortBtn').onclick = async () => {
   const k = await sheet('Trier par', Object.entries(SORTS).map(([k, [l]]) => ({ label: (k === S.sort ? '✓ ' : '') + l, value: k })));
@@ -191,13 +204,16 @@ $('selBar').onclick = async e => {
   if (act === 'all') { if (visible.every(id => S.sel.has(id))) S.sel.clear(); else visible.forEach(id => S.sel.add(id)); return renderLibrary(); }
   const docs = S.docs.filter(d => S.sel.has(d.id));
   if (!docs.length) return toast('Touchez des documents pour les sélectionner');
+  docsAction(act, docs);
+};
+async function docsAction(act, docs, label) {
   if (act === 'share') {
     busy(true, 'Préparation des PDF…'); await tick();
     try {
       const files = []; for (const d of docs) files.push(await buildPdf(d)); busy(false);
       const total = files.reduce((s, f) => s + f.size, 0);
       if (total > 20 * 1048576 && !(await dialog(`Les fichiers font ${fmtSize(total)}, au-delà de la limite de beaucoup de messageries (20 à 25 Mo).`, { ok: 'Envoyer quand même' }))) return;
-      const r = await Platform.share(files, docs.length === 1 ? docs[0].title : `${docs.length} documents`);
+      const r = await Platform.share(files, label || (docs.length === 1 ? docs[0].title : `${docs.length} documents`));
       if (r === 'shared') toast(`Envoyé : ${files.length} PDF, ${fmtSize(total)}`); else if (r === 'saved') toast('Fichiers enregistrés');
     } catch (x) { busy(false); toast('Erreur : ' + x.message); }
   } else if (act === 'move') {
@@ -216,7 +232,55 @@ $('selBar').onclick = async e => {
     busy(true, 'Suppression…'); for (const d of docs) await Vault.deleteDoc(d);
     S.docs = S.docs.filter(d => !docs.includes(d)); busy(false); S.sel = null; renderLibrary(); toast('Supprimé');
   }
-};
+}
+
+// ---------- appui long : menu d'actions sur un document ou un dossier ----------
+async function docSheet(doc) {
+  const others = S.docs.filter(d => d !== doc);
+  const a = await sheet(doc.title, [
+    { label: 'Partager en PDF', value: 'share' }, { label: 'Partager en photos (JPEG)', value: 'jpg' },
+    { label: 'Renommer', value: 'ren' }, { label: doc.folder ? `Déplacer (dossier : ${doc.folder})` : 'Déplacer dans un dossier', value: 'move' },
+    ...(others.length ? [{ label: 'Fusionner avec un autre document…', value: 'merge' }] : []),
+    { label: 'Sélectionner plusieurs documents', value: 'sel' },
+    { label: 'Supprimer', value: 'del', danger: true }]);
+  if (!a) return;
+  if (a === 'sel') { S.sel = new Set([doc.id]); return renderLibrary(); }
+  if (a === 'ren') {
+    const t = await dialog('Nouveau nom du document', { ok: 'Renommer', input: doc.title });
+    if (!t || t === doc.title) return;
+    doc.title = t; await saveDoc(doc); renderLibrary(); return toast('Document renommé');
+  }
+  if (a === 'jpg') {
+    busy(true, 'Préparation des photos…'); await tick();
+    try { const prev = S.doc; S.doc = doc; const files = await jpegFiles(doc); S.doc = prev; busy(false);
+      const r = await Platform.share(files, doc.title); if (r === 'shared') toast('Envoyé'); else if (r === 'saved') toast('Fichiers enregistrés'); }
+    catch (x) { busy(false); toast('Erreur : ' + x.message); }
+    return;
+  }
+  if (a === 'merge') {
+    const o = await sheet(`Ajouter à la fin de « ${doc.title} » :`, others.map(d => ({ label: `${d.title} (${d.pages.length} p.)`, value: d })));
+    if (!o) return;
+    doc.pages.push(...o.pages); if (o.signed) doc.signed = true;
+    await saveDoc(doc); await Vault.removeDocRecord(o.id); S.docs = S.docs.filter(d => d !== o); renderLibrary(); return toast('Documents fusionnés');
+  }
+  docsAction(a, [doc]);
+}
+// Appui long d'environ une demi-seconde ; un léger glissement (défilement) l'annule.
+function longPress(list, onLong) {
+  let t = 0, x0 = 0, y0 = 0, fired = false;
+  list.addEventListener('pointerdown', e => {
+    const li = e.target.closest('li'); if (!li || S.sel) return;
+    fired = false; x0 = e.clientX; y0 = e.clientY; clearTimeout(t);
+    t = setTimeout(() => { fired = true; if (navigator.vibrate) navigator.vibrate(15); li.classList.add('pressed'); setTimeout(() => li.classList.remove('pressed'), 250); onLong(li); }, 480);
+  });
+  list.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > 10) clearTimeout(t); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(ev, () => clearTimeout(t));
+  list.addEventListener('contextmenu', e => { if (e.target.closest('li')) e.preventDefault(); }); // pas le menu du navigateur
+  // le clic qui suit un appui long ne doit pas ouvrir le document
+  list.addEventListener('click', e => { if (fired) { fired = false; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+}
+longPress($('docList'), li => { const d = S.docs.find(x => x.id === li.dataset.id); if (d) docSheet(d); });
+longPress($('folderList'), li => folderSheet(li.dataset.f));
 
 // ---------- import / capture ----------
 for (const inp of document.querySelectorAll('[data-import]')) inp.addEventListener('change', async () => {
