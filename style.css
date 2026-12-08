@@ -19,7 +19,7 @@ html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Manrope,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
 .screen{min-height:100%;display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
-.screen.dark{background:#101418;color:#eef2f4;height:100%}
+.screen.dark{background:#101418;color:#eef2f4;height:100%;height:100dvh}
 .bar{display:flex;align-items:center;gap:8px;padding:calc(10px + env(safe-area-inset-top)) 12px 10px;background:var(--bg);color:var(--ink);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 .dark .bar{background:#101418;color:#eef2f4;border-color:#22292d}
 .bar h2{flex:1;margin:0;font-size:18px;font-weight:800;text-align:center}
@@ -59,7 +59,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Manrope,syste
 .empty{text-align:center;color:var(--mute);padding:40px 20px}
 .fab-row{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;align-items:center;gap:16px;padding:10px 16px calc(10px + env(safe-area-inset-bottom));background:var(--bg);border-top:1px solid var(--line)}
 /* scène */
-.stage{flex:1;position:relative;overflow:hidden;display:grid;place-items:center;padding:12px;touch-action:none}
+.stage{flex:1 1 0;min-height:0;position:relative;overflow:hidden;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;padding:20px;touch-action:none}
 .stage canvas{max-width:100%;max-height:100%;display:block}
 #cropSvg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 #cropSvg polygon{fill:#19c39c22;stroke:var(--acc);stroke-width:2}
