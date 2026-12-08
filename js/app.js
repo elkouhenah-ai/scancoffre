@@ -2,8 +2,8 @@
 {
 const $ = id => document.getElementById(id);
 const DEFAULT_CATS = ['Identité', 'Factures', 'Banque', 'Impôts', 'Santé', 'Travail', 'Maison', 'Divers'];
-const AUTOLOCK_MS = 5 * 60 * 1000;
-const APP_VERSION = '9 (8 déc. 2026)';
+const AUTOLOCK_MS = 30 * 60 * 1000; // 30 minutes sans utiliser l'app, ou hors de l'app
+const APP_VERSION = '10 (8 déc. 2026)';
 
 const S = { docs: [], filter: 'Tous', doc: null, queue: [], src: null, quad: null, warped: null, mode: 'magic', urls: [], ocrWorker: null };
 
@@ -37,9 +37,92 @@ function dialog(text, { ok = 'Confirmer', danger = false, input = null, password
 }
 
 // ---------- verrouillage ----------
+async function afterUnlock() {
+  S.docs = await Vault.listDocs(); await loadFolders(); S.folder = ''; S.sel = null;
+  busy(false); renderLibrary(); show('library'); armAutolock();
+  importShared();
+}
+// Session : après un déverrouillage, l'app reste ouverte 30 minutes même si Android la recharge en arrière-plan.
+// Le code est gardé chiffré dans la session de l'onglet (effacée à la fermeture de l'app), avec une clé non exportable.
+const SESS = 'feuillo-session';
+async function startSession(pass) {
+  try {
+    const k = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12)), ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(pass)));
+    await Vault.rawPut('sess_k', k);
+    sessionStorage.setItem(SESS, JSON.stringify({ iv: [...iv], ct: [...ct], exp: Date.now() + AUTOLOCK_MS }));
+  } catch { /* pas de session : le code sera redemandé */ }
+}
+function touchSession() { try { const s = JSON.parse(sessionStorage.getItem(SESS)); if (s) { s.exp = Date.now() + AUTOLOCK_MS; sessionStorage.setItem(SESS, JSON.stringify(s)); } } catch { /* idem */ } }
+function endSession() { try { sessionStorage.removeItem(SESS); } catch {} Vault.rawDel('sess_k').catch(() => {}); }
+async function resumeSession() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(SESS) || 'null'); if (!s) return false;
+    if (Date.now() > s.exp) { endSession(); return false; }
+    const k = await Vault.rawGet('sess_k'); if (!k) return false;
+    const pass = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(s.iv) }, k, new Uint8Array(s.ct)));
+    return await Vault.unlock(pass);
+  } catch { return false; }
+}
+
+// Empreinte (ou visage) : passkey de l'appareil avec l'extension PRF, qui fournit un secret seulement après
+// reconnaissance biométrique. Ce secret chiffre le code ; sans lui, le code stocké est illisible.
+const Bio = {
+  KEY: 'feuillo-bio',
+  enabled() { try { return !!localStorage.getItem(this.KEY); } catch { return false; } },
+  async available() { try { return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch { return false; } },
+  async prf(id, salt) {
+    const r = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname,
+      allowCredentials: [{ type: 'public-key', id }], userVerification: 'required', timeout: 60000, extensions: { prf: { eval: { first: salt } } } } });
+    const out = r && r.getClientExtensionResults().prf;
+    if (!out || !out.results || !out.results.first) throw new Error('PRF');
+    return crypto.subtle.importKey('raw', out.results.first, 'AES-GCM', false, ['encrypt', 'decrypt']);
+  },
+  async enable(pass) {
+    const salt = crypto.getRandomValues(new Uint8Array(32));
+    const cred = await navigator.credentials.create({ publicKey: { rp: { name: 'Feuillo', id: location.hostname },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Feuillo', displayName: 'Coffre Feuillo' },
+      challenge: crypto.getRandomValues(new Uint8Array(32)), pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' }, timeout: 60000,
+      extensions: { prf: { eval: { first: salt } } } } });
+    const ext = cred.getClientExtensionResults().prf;
+    if (!ext || ext.enabled === false) throw new Error('PRF');
+    const id = new Uint8Array(cred.rawId);
+    const k = ext.results && ext.results.first ? await crypto.subtle.importKey('raw', ext.results.first, 'AES-GCM', false, ['encrypt']) : await this.prf(id, salt);
+    const iv = crypto.getRandomValues(new Uint8Array(12)), ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(pass)));
+    localStorage.setItem(this.KEY, JSON.stringify({ id: [...id], salt: [...salt], iv: [...iv], ct: [...ct] }));
+  },
+  async pass() {
+    const b = JSON.parse(localStorage.getItem(this.KEY));
+    const k = await this.prf(new Uint8Array(b.id), new Uint8Array(b.salt));
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(b.iv) }, k, new Uint8Array(b.ct)));
+  },
+  disable() { try { localStorage.removeItem(this.KEY); } catch {} },
+};
+async function bioUnlock() {
+  $('lockErr').textContent = '';
+  try {
+    const pass = await Bio.pass(); busy(true, 'Ouverture…'); await tick();
+    if (!(await Vault.unlock(pass))) { busy(false); Bio.disable(); $('bioBtn').hidden = true; $('lockErr').textContent = 'Code changé : entrez-le, puis réactivez l’empreinte.'; return; }
+    await startSession(pass); await afterUnlock();
+  } catch (x) { busy(false); if (x && x.name !== 'NotAllowedError') $('lockErr').textContent = 'Empreinte non reconnue. Entrez votre code.'; }
+}
+async function enableBio(pass) {
+  try { await Bio.enable(pass); toast('Empreinte activée : touchez « Empreinte » sur l’écran du code.', 5000); }
+  catch (x) {
+    if (x && x.message === 'PRF') toast('Ce téléphone ne permet pas encore l’empreinte de façon sûre pour Feuillo (fonction PRF absente). Mettez Chrome à jour.', 7000);
+    else if (!(x && x.name === 'NotAllowedError')) toast('Empreinte non activée : ' + (x && x.message || 'erreur'), 5000);
+  }
+}
+async function offerBio(pass) {
+  try { if (localStorage.getItem('feuillo-bio-asked') || !(await Bio.available())) return; localStorage.setItem('feuillo-bio-asked', '1'); } catch { return; }
+  if (await dialog('Déverrouiller Feuillo avec votre empreinte la prochaine fois ?', { ok: 'Activer l’empreinte' })) enableBio(pass);
+}
 let creating = false;
 async function initLock() {
   creating = !(await Vault.exists());
+  if (!creating && await resumeSession()) { busy(true, 'Ouverture…'); await afterUnlock(); return; }
+  $('bioBtn').hidden = creating || !Bio.enabled();
   $('pass2').hidden = !creating; $('pass2').required = creating;
   $('lockHint').hidden = !creating;
   $('lockBtn').textContent = creating ? 'Créer mon coffre' : 'Déverrouiller';
@@ -63,13 +146,14 @@ $('lockForm').addEventListener('submit', async e => {
   try {
     if (creating) await Vault.create(p1);
     else if (!(await Vault.unlock(p1))) { busy(false); err.textContent = 'Code incorrect.'; return; }
-    $('pass1').value = $('pass2').value = ''; $('pass1').type = $('pass2').type = 'password'; $('showPass').textContent = 'Afficher le code';
-    S.docs = await Vault.listDocs(); await loadFolders(); S.folder = ''; S.sel = null;
-    busy(false); renderLibrary(); show('library'); armAutolock();
-    importShared();
+    $('pass2').value = ''; $('pass1').type = $('pass2').type = 'password'; $('showPass').textContent = 'Afficher le code';
+    await startSession(p1); $('pass1').value = '';
+    await afterUnlock();
+    if (creating || !Bio.enabled()) offerBio(p1);
   } catch (x) { busy(false); err.textContent = 'Erreur : ' + x.message; }
 });
 function lockNow() {
+  endSession();
   if (S.updateReady) { Vault.lock(); location.reload(); return; }
   stopCamera();
   Vault.lock(); S.docs = []; S.folders = []; S.folder = ''; S.sel = null; S.doc = null; S.queue = []; S.src = S.warped = null;
@@ -77,11 +161,12 @@ function lockNow() {
   initLock();
 }
 $('lockNow').onclick = lockNow;
+$('bioBtn').onclick = bioUnlock;
 let idleT, hiddenAt = 0;
-function armAutolock() { clearTimeout(idleT); if (Vault.unlocked) idleT = setTimeout(lockNow, AUTOLOCK_MS); }
+function armAutolock() { clearTimeout(idleT); if (Vault.unlocked) { idleT = setTimeout(lockNow, AUTOLOCK_MS); if (Date.now() - (armAutolock.t || 0) > 60000) { armAutolock.t = Date.now(); touchSession(); } } }
 for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, armAutolock, { passive: true });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) hiddenAt = Date.now();
+  if (document.hidden) { hiddenAt = Date.now(); if (Vault.unlocked) touchSession(); }
   else if (Vault.unlocked && hiddenAt && Date.now() - hiddenAt > AUTOLOCK_MS) lockNow();
 });
 
@@ -177,10 +262,10 @@ async function folderAction(f, a) {
   }
 }
 async function folderSheet(f) {
-  if (f === SIGNED) { const n = S.docs.filter(d => d.signed); const a = await sheet('Documents signés', [{ label: 'Ouvrir', value: 'open' }, { label: `Partager les ${n.length} PDF`, value: 'share' }]);
+  if (f === SIGNED) { const n = S.docs.filter(d => d.signed); const a = await menu('Documents signés', [{ label: 'Ouvrir', value: 'open' }, { label: `Partager les ${n.length} PDF`, value: 'share' }]);
     if (a === 'open') { S.folder = SIGNED; renderLibrary(); } else if (a === 'share') docsAction('share', n, 'Documents signés'); return; }
   const n = S.docs.filter(d => d.folder === f).length;
-  const a = await sheet(f, [{ label: 'Ouvrir', value: 'open' }, ...(n ? [{ label: `Partager (${n} PDF)`, value: 'share' }] : []),
+  const a = await menu(f, [{ label: 'Ouvrir', value: 'open' }, ...(n ? [{ label: `Partager (${n} PDF)`, value: 'share' }] : []),
     { label: 'Renommer', value: 'ren' }, { label: 'Supprimer le dossier', value: 'del', danger: true }]);
   if (a) folderAction(f, a);
 }
@@ -239,7 +324,7 @@ async function docsAction(act, docs, label) {
 // ---------- appui long : menu d'actions sur un document ou un dossier ----------
 async function docSheet(doc) {
   const others = S.docs.filter(d => d !== doc);
-  const a = await sheet(doc.title, [
+  const a = await menu(doc.title, [
     { label: 'Partager en PDF', value: 'share' }, { label: 'Partager en photos (JPEG)', value: 'jpg' },
     { label: 'Renommer', value: 'ren' }, { label: doc.folder ? `Déplacer (dossier : ${doc.folder})` : 'Déplacer dans un dossier', value: 'move' },
     ...(others.length ? [{ label: 'Fusionner avec un autre document…', value: 'merge' }] : []),
@@ -273,7 +358,7 @@ function longPress(list, onLong, item = 'li') {
   list.addEventListener('pointerdown', e => {
     const li = e.target.closest(item); if (!li || S.sel || S.reorder) return;
     fired = false; x0 = e.clientX; y0 = e.clientY; clearTimeout(t);
-    t = setTimeout(() => { fired = true; if (navigator.vibrate) navigator.vibrate(15); li.classList.add('pressed'); setTimeout(() => li.classList.remove('pressed'), 250); onLong(li); }, 480);
+    t = setTimeout(() => { fired = true; S.anchor = li; if (navigator.vibrate) navigator.vibrate(15); li.classList.add('pressed'); setTimeout(() => li.classList.remove('pressed'), 250); onLong(li); }, 480);
   });
   list.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > 10) clearTimeout(t); });
   for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(ev, () => clearTimeout(t));
@@ -730,6 +815,26 @@ try { $('ocrLang').value = localStorage.getItem('ocrLang') || 'fra+eng'; } catch
 $('ocrLang').onchange = () => { try { localStorage.setItem('ocrLang', $('ocrLang').value); } catch { /* idem */ } };
 
 // ---------- menus ----------
+// Petit menu qui s'ouvre contre l'élément touché (appui long) ; la liste défile si elle est longue.
+function menu(title, items) { const a = S.anchor; S.anchor = null; return a && a.isConnected ? popMenu(a, title, items) : sheet(title, items); }
+function popMenu(anchor, title, items) {
+  return new Promise(res => {
+    const bg = document.createElement('div'); bg.className = 'pop-bg';
+    const m = document.createElement('div'); m.className = 'pop'; m.setAttribute('role', 'menu');
+    m.innerHTML = `<div class="pop-t">${esc(title)}</div><div class="pop-list">` +
+      items.map((it, i) => `<button role="menuitem" data-i="${i}" class="${it.danger ? 'danger-text' : ''}">${esc(it.label)}</button>`).join('') + '</div>';
+    bg.appendChild(m); document.body.appendChild(bg);
+    const r = anchor.getBoundingClientRect(), vh = innerHeight, vw = innerWidth, W = Math.min(280, vw - 24);
+    m.style.width = W + 'px';
+    m.style.left = Math.max(12, Math.min(vw - W - 12, r.left + r.width / 2 - W / 2)) + 'px';
+    const below = vh - r.bottom, above = r.top;
+    if (below >= 260 || below >= above) { const top = Math.min(r.bottom + 6, vh - 200); m.style.top = top + 'px'; m.style.maxHeight = (vh - top - 12) + 'px'; m.style.transformOrigin = 'top center'; }
+    else { m.style.bottom = (vh - r.top + 6) + 'px'; m.style.maxHeight = (r.top - 18) + 'px'; m.style.transformOrigin = 'bottom center'; }
+    const done = v => { bg.remove(); res(v); };
+    bg.addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (b) done(items[+b.dataset.i].value); else if (!m.contains(e.target)) done(null); });
+    const back = e => { if (e.key === 'Escape') { removeEventListener('keydown', back); done(null); } }; addEventListener('keydown', back);
+  });
+}
 function sheet(title, items) {
   const d = $('sheet');
   $('sheetTitle').textContent = title;
@@ -752,7 +857,7 @@ async function pageMenu(i) {
   items.push({ label: 'Signer cette page', value: 'sign' });
   if (n > 1) items.push({ label: 'Extraire dans un nouveau document', value: 'split' });
   items.push({ label: 'Supprimer la page', value: 'del', danger: true });
-  const a = await sheet(`Page ${i + 1}`, items);
+  const a = await menu(`Page ${i + 1}`, items);
   if (a) pageMenuAction(i, a);
 }
 async function pageMenuAction(i, a) {
@@ -808,8 +913,17 @@ $('libMenu').onclick = async () => {
     { label: 'Lire un QR code', value: 'qr' },
     { label: 'Sauvegarder le coffre (Drive, e-mail…)', value: 'backup' },
     { label: 'Restaurer une sauvegarde', value: 'restore' },
+    { label: Bio.enabled() ? 'Désactiver le déverrouillage par empreinte' : 'Déverrouiller avec l’empreinte…', value: 'bio' },
     { label: `Version : ${APP_VERSION} (rechercher une mise à jour)`, value: 'update' },
   ]);
+  if (a === 'bio') {
+    if (Bio.enabled()) { Bio.disable(); return toast('Empreinte désactivée'); }
+    if (!(await Bio.available())) return toast('Aucune empreinte ou reconnaissance faciale disponible sur cet appareil.', 5000);
+    const pass = await dialog('Entrez votre code secret pour activer l’empreinte', { ok: 'Continuer', input: '', password: true });
+    if (!pass) return;
+    if (!(await Vault.unlock(pass))) return toast('Code incorrect');
+    return enableBio(pass);
+  }
   if (a === 'update') {
     const reg = await navigator.serviceWorker?.getRegistration(); if (reg) await reg.update().catch(() => {});
     toast(S.updateReady ? 'Nouvelle version prête : verrouillez pour l’appliquer.' : 'Recherche faite. Si une version existe, elle s’installe en arrière-plan.', 4000);

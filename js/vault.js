@@ -71,6 +71,8 @@ const Vault = (() => {
       key = k; return true;
     },
     lock() { key = null; },
+    // petites valeurs hors coffre (clé de session non exportable)
+    rawGet: k => get('meta', k), rawPut: (k, v) => put('meta', k, v), rawDel: k => del('meta', k),
     async listDocs() {
       const rows = await all('docs');
       const out = [];
