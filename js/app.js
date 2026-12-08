@@ -218,7 +218,15 @@ function tuneOpts() {
 for (const r of sliders) r.oninput = renderAdjust;
 $('tAuto').onclick = () => { const b = $('tAuto'); b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); renderAdjust(); };
 $('tMore').onclick = () => { const on = $('sliders').classList.toggle('more'); $('tMore').setAttribute('aria-expanded', on); $('tMore').textContent = on ? 'Moins' : 'Plus de réglages'; };
-$('tReset').onclick = () => { for (const r of sliders) r.value = 0; $('tAuto').setAttribute('aria-pressed', 'false'); renderAdjust(); };
+// Clarté+ : réglage en un geste pour un texte noir et net (photos floues ou pâles).
+$('tAI').onclick = () => {
+  const on = $('tAI').getAttribute('aria-pressed') !== 'true';
+  const v = on ? { contr: 10, blacks: 15, sharp: 70 } : {};
+  for (const r of sliders) if (r.dataset.o in { contr: 1, blacks: 1, sharp: 1 }) r.value = v[r.dataset.o] || 0;
+  $('tAuto').setAttribute('aria-pressed', on); $('tAI').setAttribute('aria-pressed', on);
+  if (on && S.mode === 'orig') $('filters').querySelector('[data-f=magic]').click(); else renderAdjust();
+};
+$('tReset').onclick = () => { for (const r of sliders) r.value = 0; $('tAuto').setAttribute('aria-pressed', 'false'); $('tAI').setAttribute('aria-pressed', 'false'); renderAdjust(); };
 $('adjBack').onclick = () => { show('crop'); drawCrop(); };
 $('adjOk').onclick = async () => {
   busy(true, 'Enregistrement chiffré…'); await tick();

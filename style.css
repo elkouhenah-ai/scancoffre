@@ -121,3 +121,4 @@ dialog::backdrop{background:#0008}
 .sig{position:absolute;left:0;top:0;cursor:move;touch-action:none;outline:2px dashed var(--acc);outline-offset:4px}
 .page{cursor:pointer}
 .meta-row label{flex:0 0 118px}
+.chip-btn.ai{border-color:var(--acc);color:var(--acc)}.chip-btn.ai[aria-pressed=true]{background:var(--acc);color:#1d1406}
