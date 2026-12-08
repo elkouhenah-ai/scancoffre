@@ -1,5 +1,5 @@
 // Fonctionnement hors ligne : l'application et ses modules sont mis en cache.
-const CACHE = 'feuillo-v8';
+const CACHE = 'feuillo-v9';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/vault.js', 'js/platform.js', 'js/imaging.js', 'js/app.js',
   'vendor/jspdf.umd.min.js', 'vendor/tesseract.min.js', 'vendor/worker.min.js', 'icons/icon.svg', 'icons/icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
@@ -24,5 +24,6 @@ self.addEventListener('fetch', e => {
   const save = r => { if (r.ok) { const c = r.clone(); caches.open(CACHE).then(k => k.put(e.request, c)); } return r; };
   // Bibliothèques lourdes : cache d'abord. Code de l'app : réseau d'abord, pour recevoir les mises à jour.
   if (/\/(vendor|icons)\//.test(u.pathname)) e.respondWith(caches.match(e.request).then(hit => hit || fetch(e.request).then(save)));
-  else e.respondWith(fetch(e.request).then(save).catch(() => caches.match(e.request).then(h => h || caches.match('index.html'))));
+  // no-cache : le navigateur revérifie auprès du serveur au lieu de resservir une copie de moins de 10 minutes
+  else e.respondWith(fetch(e.request, { cache: 'no-cache' }).then(save).catch(() => caches.match(e.request).then(h => h || caches.match('index.html'))));
 });

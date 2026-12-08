@@ -3,6 +3,7 @@
 const $ = id => document.getElementById(id);
 const DEFAULT_CATS = ['Identité', 'Factures', 'Banque', 'Impôts', 'Santé', 'Travail', 'Maison', 'Divers'];
 const AUTOLOCK_MS = 5 * 60 * 1000;
+const APP_VERSION = '9 (8 déc. 2026)';
 
 const S = { docs: [], filter: 'Tous', doc: null, queue: [], src: null, quad: null, warped: null, mode: 'magic', urls: [], ocrWorker: null };
 
@@ -69,6 +70,7 @@ $('lockForm').addEventListener('submit', async e => {
   } catch (x) { busy(false); err.textContent = 'Erreur : ' + x.message; }
 });
 function lockNow() {
+  if (S.updateReady) { Vault.lock(); location.reload(); return; }
   stopCamera();
   Vault.lock(); S.docs = []; S.folders = []; S.folder = ''; S.sel = null; S.doc = null; S.queue = []; S.src = S.warped = null;
   freeUrls(); $('ocrText').textContent = ''; $('q').value = '';
@@ -806,7 +808,12 @@ $('libMenu').onclick = async () => {
     { label: 'Lire un QR code', value: 'qr' },
     { label: 'Sauvegarder le coffre (Drive, e-mail…)', value: 'backup' },
     { label: 'Restaurer une sauvegarde', value: 'restore' },
+    { label: `Version : ${APP_VERSION} (rechercher une mise à jour)`, value: 'update' },
   ]);
+  if (a === 'update') {
+    const reg = await navigator.serviceWorker?.getRegistration(); if (reg) await reg.update().catch(() => {});
+    toast(S.updateReady ? 'Nouvelle version prête : verrouillez pour l’appliquer.' : 'Recherche faite. Si une version existe, elle s’installe en arrière-plan.', 4000);
+  }
   if (a === 'id') openCamera('id');
   else if (a === 'qr') openCamera('qr');
   else if (a === 'backup') backup();
@@ -1378,7 +1385,18 @@ $('editCancel').onclick = async () => {
 $('reorderDone').onclick = () => { S.reorder = false; openDoc(S.doc); };
 // ---------- démarrage ----------
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !Platform.native) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // Mises à jour : on cherche une nouvelle version à chaque ouverture et au retour dans l'app.
+  // Elle s'applique tout de suite sur l'écran du code, sinon au prochain verrouillage (rien n'est perdu).
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return; // première installation
+    if (!Vault.unlocked) location.reload();
+    else { S.updateReady = true; toast('Nouvelle version prête : elle s’appliquera au verrouillage.', 5000); }
+  });
 }
 if (!window.crypto || !crypto.subtle) {
   $('lockMsg').textContent = 'Ce navigateur ne permet pas le chiffrement (ouvrez l’application en HTTPS).';
