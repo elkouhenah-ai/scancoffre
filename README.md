@@ -4,6 +4,8 @@ Application web installable (PWA) pour scanner ses documents sur téléphone.
 
 ## Fonctions
 - **Scanner** avec l'appareil photo, ou **importer** des photos (plusieurs pages par document).
+- **Importer des fichiers d'autres applis** (PDF exportés de CamScanner, Adobe Scan…, ou images), y compris par « Partager vers Feuillo » une fois l'app installée. Le texte des PDF est repris pour la recherche.
+- **Dossiers**, tri (date, nom), vue grille ou liste, sélection multiple (partager, déplacer, fusionner, supprimer), dossier automatique « Documents signés ».
 - **Recadrage** : détection automatique des bords de la feuille, coins réglables au doigt, rotation, redressement de la perspective.
 - **Amélioration** : filtres Original, Amélioré (supprime ombres et teinte du papier), Gris, Noir & blanc ; réglages de luminosité et de contraste.
 - **Lecture du texte (OCR)** en français et en anglais, sur l'appareil (aucun envoi sur Internet). Le texte peut être copié.
@@ -34,4 +36,4 @@ L'application doit être servie en **HTTPS** (exigence du navigateur pour le chi
 - `js/platform.js` : partage et enregistrement de fichiers.
 - `js/app.js` : écrans et logique.
 - `sw.js`, `manifest.webmanifest` : fonctionnement hors ligne et installation.
-- `vendor/` : jsPDF 4, Tesseract.js 7 (OCR, langues fra, eng, ara), jsQR, police Manrope, hébergés localement.
+- `vendor/` : jsPDF 4, Tesseract.js 7 (OCR, langues fra, eng, ara), jsQR, pdf.js 6 (lecture des PDF importés), police Manrope, hébergés localement.

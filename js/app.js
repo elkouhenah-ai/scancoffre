@@ -44,6 +44,7 @@ async function initLock() {
   $('lockBtn').textContent = creating ? 'Créer mon coffre' : 'Déverrouiller';
   $('lockMsg').textContent = creating ? 'Créez votre code secret pour protéger vos documents.' : 'Vos documents sont chiffrés sur cet appareil.';
   $('pass1').autocomplete = creating ? 'new-password' : 'current-password';
+  if (/[?&]partage=1/.test(location.search)) $('lockMsg').textContent = 'Fichier reçu. Entrez votre code pour l’importer dans Feuillo.';
   show('lock'); $('pass1').focus();
 }
 $('showPass').onclick = () => {
@@ -62,13 +63,14 @@ $('lockForm').addEventListener('submit', async e => {
     if (creating) await Vault.create(p1);
     else if (!(await Vault.unlock(p1))) { busy(false); err.textContent = 'Code incorrect.'; return; }
     $('pass1').value = $('pass2').value = ''; $('pass1').type = $('pass2').type = 'password'; $('showPass').textContent = 'Afficher le code';
-    S.docs = await Vault.listDocs();
+    S.docs = await Vault.listDocs(); await loadFolders(); S.folder = ''; S.sel = null;
     busy(false); renderLibrary(); show('library'); armAutolock();
+    importShared();
   } catch (x) { busy(false); err.textContent = 'Erreur : ' + x.message; }
 });
 function lockNow() {
   stopCamera();
-  Vault.lock(); S.docs = []; S.doc = null; S.queue = []; S.src = S.warped = null;
+  Vault.lock(); S.docs = []; S.folders = []; S.folder = ''; S.sel = null; S.doc = null; S.queue = []; S.src = S.warped = null;
   freeUrls(); $('ocrText').textContent = ''; $('q').value = '';
   initLock();
 }
@@ -86,31 +88,135 @@ function allCats() {
   const used = S.docs.map(d => d.cat).filter(Boolean);
   return [...new Set([...DEFAULT_CATS, ...used])];
 }
+// Préférences d'affichage (non sensibles) et dossiers (chiffrés dans le coffre).
+const pref = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
+const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* pas de stockage */ } };
+const SIGNED = '__signed';
+S.folder = ''; S.folders = []; S.sel = null; S.sort = pref('sort', 'date'); S.view = pref('view', 'list');
+const SORTS = { date: ['Date de modification', (a, b) => b.updated - a.updated], created: ['Date de création', (a, b) => b.created - a.created],
+  az: ['Nom (A à Z)', (a, b) => a.title.localeCompare(b.title, 'fr', { numeric: true })], za: ['Nom (Z à A)', (a, b) => b.title.localeCompare(a.title, 'fr', { numeric: true })] };
+const fmtDT = t => new Date(t).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', '');
+const PG_ICON = '<svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 8h6M9 12h6" stroke="currentColor" stroke-width="2"/></svg>';
+const FOLDER_SVG = c => `<svg viewBox="0 0 44 40"><path d="M2 6a4 4 0 0 1 4-4h11l4 4h17a4 4 0 0 1 4 4v24a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4z" fill="${c}"/>`;
+async function loadFolders() { S.folders = (await Vault.getMeta('folders')) || []; }
+const saveFolders = () => Vault.setMeta('folders', S.folders);
+function allFolders() { return [...new Set([...S.folders, ...S.docs.map(d => d.folder).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'fr', { numeric: true })); }
+function inView(d) { return S.folder === SIGNED ? !!d.signed : (d.folder || '') === S.folder; }
+
 function renderLibrary() {
-  const used = [...new Set(S.docs.map(d => d.cat || 'Divers'))].sort((a, b) => a.localeCompare(b, 'fr'));
+  const q = norm($('q').value.trim()), searching = !!q;
+  // la recherche porte sur tous les documents, dossiers compris
+  const scope = searching ? S.docs : S.docs.filter(inView);
+  const used = [...new Set(scope.map(d => d.cat || 'Divers'))].sort((a, b) => a.localeCompare(b, 'fr'));
   if (S.filter !== 'Tous' && !used.includes(S.filter)) S.filter = 'Tous';
-  $('cats').innerHTML = ['Tous', ...used].map(c => {
-    const n = c === 'Tous' ? S.docs.length : S.docs.filter(d => (d.cat || 'Divers') === c).length;
+  $('cats').innerHTML = used.length > 1 || S.filter !== 'Tous' ? ['Tous', ...used].map(c => {
+    const n = c === 'Tous' ? scope.length : scope.filter(d => (d.cat || 'Divers') === c).length;
     return `<button role="tab" data-c="${esc(c)}" class="${c === S.filter ? 'on' : ''}" aria-selected="${c === S.filter}">${esc(c)} (${n})</button>`;
-  }).join('');
-  const q = norm($('q').value.trim());
-  const rows = S.docs.filter(d => S.filter === 'Tous' || (d.cat || 'Divers') === S.filter).map(d => {
+  }).join('') : '';
+  const rows = scope.filter(d => S.filter === 'Tous' || (d.cat || 'Divers') === S.filter).map(d => {
     if (!q) return { d, hit: '' };
     const txt = d.pages.map(p => p.ocr || '').join(' ');
-    if (norm(d.title + ' ' + (d.cat || '')).includes(q)) return { d, hit: '' };
+    if (norm(d.title + ' ' + (d.cat || '') + ' ' + (d.folder || '')).includes(q)) return { d, hit: '' };
     const i = norm(txt).indexOf(q);
     return i < 0 ? null : { d, hit: '…' + txt.slice(Math.max(0, i - 25), i + q.length + 40).replace(/\s+/g, ' ') + '…' };
-  }).filter(Boolean);
-  $('docList').innerHTML = rows.map(({ d, hit }) => `<li data-id="${esc(d.id)}">
+  }).filter(Boolean).sort((x, y) => SORTS[S.sort][1](x.d, y.d));
+  // en-tête : « Tout (n) » ou nom du dossier
+  const inFolder = !!S.folder && !searching;
+  $('tiles').hidden = inFolder || !!S.sel;
+  $('folderBack').hidden = !inFolder; $('folderMenu').hidden = !inFolder || S.folder === SIGNED;
+  const name = searching ? 'Résultats' : S.folder === SIGNED ? 'Documents signés' : S.folder || 'Tout';
+  $('listTitle').innerHTML = `${esc(name)}<small>(${rows.length})</small>`;
+  // dossiers, à la racine seulement
+  const folders = !searching && !S.folder && !S.sel ? allFolders() : [];
+  const nSigned = S.docs.filter(d => d.signed).length;
+  $('folderList').innerHTML = (!searching && !S.folder && !S.sel && nSigned ? `<li data-f="${SIGNED}">${FOLDER_SVG('#19C39C')}<path d="M13 27c3-6 5-8 6-7s-3 7-1 7 3-4 5-4 0 4 2 4 3-2 4-2" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg><div><b>Documents signés</b><small>${nSigned} document${nSigned > 1 ? 's' : ''}</small></div></li>` : '') +
+    folders.map(f => { const docs = S.docs.filter(d => d.folder === f), last = Math.max(0, ...docs.map(d => d.updated));
+      return `<li data-f="${esc(f)}">${FOLDER_SVG('#19C39C')}</svg><div><b>${esc(f)}</b><small>${docs.length} document${docs.length > 1 ? 's' : ''}${last ? ' · ' + fmtDT(last) : ''}</small></div></li>`; }).join('');
+  const L = $('docList'); L.className = 'doc-list' + (S.view === 'grid' ? ' grid' : '') + (S.sel ? ' sel' : '');
+  L.innerHTML = rows.map(({ d, hit }) => `<li data-id="${esc(d.id)}" class="${S.sel && S.sel.has(d.id) ? 'on' : ''}">
     <img alt="" src="${d.thumb && d.thumb.startsWith('data:image/jpeg') ? d.thumb : ''}">
-    <div><b>${esc(d.title)}</b><small><span class="tag">${esc(d.cat || 'Divers')}</span>${fmtDate(d.updated)} · ${d.pages.length} page${d.pages.length > 1 ? 's' : ''}</small>
-    ${hit ? `<span class="hit">${esc(hit)}</span>` : ''}</div></li>`).join('');
-  $('empty').hidden = rows.length > 0;
-  $('empty').textContent = S.docs.length ? 'Aucun document ne correspond.' : 'Aucun document. Touchez « Scanner » pour commencer.';
+    <div><b>${esc(d.title)}</b><small>${fmtDT(d.updated)} · <span class="pg">${PG_ICON}${d.pages.length}</span>${S.view === 'grid' ? '' : ` · <span class="tag">${esc(d.cat || 'Divers')}</span>`}${searching && d.folder ? ' · ' + esc(d.folder) : ''}</small>
+    ${hit ? `<span class="hit">${esc(hit)}</span>` : ''}</div><span class="ck" aria-hidden="true"></span></li>`).join('');
+  $('empty').hidden = rows.length > 0 || folders.length > 0 || (!!nSigned && !S.folder && !searching);
+  $('empty').textContent = searching || S.docs.length ? (inFolder ? 'Ce dossier est vide.' : 'Aucun document ne correspond.') : 'Aucun document. Touchez « Scanner » pour commencer.';
+  $('viewBtn').classList.toggle('on', S.view === 'grid'); $('selBtn').classList.toggle('on', !!S.sel);
+  $('fabRow').hidden = !!S.sel; $('selBar').hidden = !S.sel;
+  if (S.sel) $('selCount').textContent = `${S.sel.size} sélectionné${S.sel.size > 1 ? 's' : ''}`;
 }
 $('cats').onclick = e => { const b = e.target.closest('button'); if (b) { S.filter = b.dataset.c; renderLibrary(); } };
 $('q').oninput = renderLibrary;
-$('docList').onclick = e => { const li = e.target.closest('li'); if (li) openDoc(S.docs.find(d => d.id === li.dataset.id)); };
+$('docList').onclick = e => {
+  const li = e.target.closest('li'); if (!li) return;
+  if (S.sel) { const id = li.dataset.id; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); renderLibrary(); return; }
+  openDoc(S.docs.find(d => d.id === li.dataset.id));
+};
+$('folderList').onclick = e => { const li = e.target.closest('li'); if (li) { S.folder = li.dataset.f; S.filter = 'Tous'; renderLibrary(); window.scrollTo(0, 0); } };
+$('folderBack').onclick = () => { S.folder = ''; S.filter = 'Tous'; renderLibrary(); };
+$('newFolder').onclick = async () => {
+  const n = await dialog('Nom du nouveau dossier', { ok: 'Créer', input: '' });
+  if (!n) return;
+  if (allFolders().some(f => norm(f) === norm(n))) return toast('Ce dossier existe déjà');
+  S.folders.push(n); await saveFolders(); S.folder = n; renderLibrary(); toast(`Dossier « ${n} » créé`);
+};
+$('folderMenu').onclick = async () => {
+  const f = S.folder, docs = S.docs.filter(d => d.folder === f);
+  const a = await sheet(f, [{ label: 'Renommer le dossier', value: 'ren' },
+    { label: docs.length ? 'Supprimer le dossier (les documents restent dans « Tout »)' : 'Supprimer le dossier', value: 'del', danger: true }]);
+  if (a === 'ren') {
+    const n = await dialog('Nouveau nom du dossier', { ok: 'Renommer', input: f });
+    if (!n || n === f) return;
+    if (allFolders().some(x => x !== f && norm(x) === norm(n))) return toast('Ce dossier existe déjà');
+    busy(true, 'Renommage…'); for (const d of docs) { d.folder = n; await Vault.saveDoc(d); }
+    S.folders = S.folders.filter(x => x !== f).concat(n); await saveFolders(); busy(false); S.folder = n; renderLibrary();
+  } else if (a === 'del') {
+    busy(true, 'Suppression du dossier…'); for (const d of docs) { delete d.folder; await Vault.saveDoc(d); }
+    S.folders = S.folders.filter(x => x !== f); await saveFolders(); busy(false); S.folder = ''; renderLibrary(); toast('Dossier supprimé');
+  }
+};
+$('sortBtn').onclick = async () => {
+  const k = await sheet('Trier par', Object.entries(SORTS).map(([k, [l]]) => ({ label: (k === S.sort ? '✓ ' : '') + l, value: k })));
+  if (k) { S.sort = k; setPref('sort', k); renderLibrary(); }
+};
+$('viewBtn').onclick = () => { S.view = S.view === 'grid' ? 'list' : 'grid'; setPref('view', S.view); renderLibrary(); };
+$('selBtn').onclick = () => { S.sel = S.sel ? null : new Set(); renderLibrary(); };
+// déplace des documents vers un dossier choisi (ou en crée un)
+async function pickFolder(title) {
+  const f = await sheet(title, [...allFolders().map(f => ({ label: f, value: f })), { label: '+ Nouveau dossier…', value: '__new' }, { label: 'Aucun dossier (Tout)', value: '__root' }]);
+  if (f === '__new') { const n = await dialog('Nom du nouveau dossier', { ok: 'Créer', input: '' }); if (!n) return null; if (!S.folders.includes(n)) { S.folders.push(n); await saveFolders(); } return n; }
+  return f;
+}
+$('selBar').onclick = async e => {
+  const b = e.target.closest('button[data-s]'); if (!b) return;
+  const act = b.dataset.s, visible = [...$('docList').querySelectorAll('li')].map(li => li.dataset.id);
+  if (act === 'all') { if (visible.every(id => S.sel.has(id))) S.sel.clear(); else visible.forEach(id => S.sel.add(id)); return renderLibrary(); }
+  const docs = S.docs.filter(d => S.sel.has(d.id));
+  if (!docs.length) return toast('Touchez des documents pour les sélectionner');
+  if (act === 'share') {
+    busy(true, 'Préparation des PDF…'); await tick();
+    try {
+      const files = []; for (const d of docs) files.push(await buildPdf(d)); busy(false);
+      const total = files.reduce((s, f) => s + f.size, 0);
+      if (total > 20 * 1048576 && !(await dialog(`Les fichiers font ${fmtSize(total)}, au-delà de la limite de beaucoup de messageries (20 à 25 Mo).`, { ok: 'Envoyer quand même' }))) return;
+      const r = await Platform.share(files, docs.length === 1 ? docs[0].title : `${docs.length} documents`);
+      if (r === 'shared') toast(`Envoyé : ${files.length} PDF, ${fmtSize(total)}`); else if (r === 'saved') toast('Fichiers enregistrés');
+    } catch (x) { busy(false); toast('Erreur : ' + x.message); }
+  } else if (act === 'move') {
+    const f = await pickFolder(`Déplacer ${docs.length} document${docs.length > 1 ? 's' : ''} vers :`); if (!f) return;
+    busy(true, 'Déplacement…'); for (const d of docs) { if (f === '__root') delete d.folder; else d.folder = f; await Vault.saveDoc(d); }
+    busy(false); S.sel = null; renderLibrary(); toast(f === '__root' ? 'Documents sortis du dossier' : `Déplacés dans « ${f} »`);
+  } else if (act === 'merge') {
+    if (docs.length < 2) return toast('Sélectionnez au moins 2 documents');
+    const ordered = [...docs].sort((a, b) => a.created - b.created), first = ordered[0];
+    if (!(await dialog(`Fusionner ${docs.length} documents dans « ${first.title} » (ordre de création) ?`, { ok: 'Fusionner' }))) return;
+    for (const o of ordered.slice(1)) { first.pages.push(...o.pages); if (o.signed) first.signed = true; await Vault.removeDocRecord(o.id); }
+    S.docs = S.docs.filter(d => d === first || !ordered.includes(d)); await saveDoc(first);
+    S.sel = null; renderLibrary(); toast('Documents fusionnés');
+  } else if (act === 'del') {
+    if (!(await dialog(`Supprimer définitivement ${docs.length} document${docs.length > 1 ? 's' : ''} ?`, { ok: 'Supprimer', danger: true }))) return;
+    busy(true, 'Suppression…'); for (const d of docs) await Vault.deleteDoc(d);
+    S.docs = S.docs.filter(d => !docs.includes(d)); busy(false); S.sel = null; renderLibrary(); toast('Supprimé');
+  }
+};
 
 // ---------- import / capture ----------
 for (const inp of document.querySelectorAll('[data-import]')) inp.addEventListener('change', async () => {
@@ -120,10 +226,100 @@ for (const inp of document.querySelectorAll('[data-import]')) inp.addEventListen
   if ($('doc').hidden && !(S.idcard && S.idcard.parts.length)) newDoc();
   S.queue.push(...files); nextFile();
 });
+// ---------- import de fichiers d'autres applis (PDF, images déjà traitées) ----------
+// Les pages sont gardées telles quelles : pas de recadrage, le texte des PDF est repris pour la recherche.
+let pdfjs = null;
+async function loadPdfjs() {
+  if (!pdfjs) { pdfjs = await import(abs('vendor/pdfjs/pdf.min.mjs')); pdfjs.GlobalWorkerOptions.workerSrc = abs('vendor/pdfjs/pdf.worker.min.mjs'); }
+  return pdfjs;
+}
+const isPdf = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
+const baseName = f => (f.name || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_]+/g, ' ').trim();
+function blankDoc(title) {
+  const now = Date.now(), d = { id: uid(), title: title || 'Import ' + new Date(now).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }),
+    cat: S.filter !== 'Tous' ? S.filter : 'Divers', created: now, updated: now, pages: [], thumb: '' };
+  if (S.folder && S.folder !== SIGNED) d.folder = S.folder;
+  return d;
+}
+async function addRawPage(doc, c, extra = {}) {
+  const p = { id: uid(), w: c.width, h: c.height, ocr: '', ...extra };
+  await Vault.putImage(p.id, await Imaging.toBlob(c, 0.8)); doc.pages.push(p);
+  if (doc.pages.length === 1) doc.thumb = Imaging.thumb(c);
+}
+async function importPdf(f, doc) {
+  const lib = await loadPdfjs();
+  let pdf; const task = lib.getDocument({ data: new Uint8Array(await f.arrayBuffer()) });
+  try { pdf = await task.promise; }
+  catch (x) { throw new Error(x && x.name === 'PasswordException' ? `« ${f.name} » est protégé par mot de passe` : `« ${f.name} » n'est pas un PDF lisible`); }
+  for (let n = 1; n <= pdf.numPages; n++) {
+    $('busyTxt').textContent = `${f.name} : page ${n} sur ${pdf.numPages}…`; await tick();
+    const page = await pdf.getPage(n), v1 = page.getViewport({ scale: 1 });
+    const scale = Math.min(4, 2000 / Math.max(v1.width, v1.height)), vp = page.getViewport({ scale });
+    const c = Imaging.canvas(Math.round(vp.width), Math.round(vp.height)), x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: x, canvas: c, viewport: vp }).promise;
+    // texte du PDF : sert à la recherche et à la couche de texte du PDF exporté
+    const tc = await page.getTextContent(), words = []; let txt = '';
+    for (const it of tc.items) {
+      if (it.str === undefined) continue;
+      txt += it.str + (it.hasEOL ? '\n' : ' ');
+      if (!it.str.trim()) continue;
+      const t = lib.Util.transform(vp.transform, it.transform), h = Math.hypot(t[2], t[3]);
+      if (h > 0 && it.width > 0) words.push([t[4], t[5] - h * 0.8, t[4] + it.width * scale, t[5] + h * 0.2, it.str.trim()]);
+    }
+    txt = txt.replace(/[ \t]+\n/g, '\n').trim();
+    await addRawPage(doc, c, txt ? { ocr: txt, words } : {});
+    page.cleanup();
+  }
+  await task.destroy();
+}
+async function importFiles(files) {
+  if (!files.length) return;
+  const pdfs = files.filter(isPdf), imgs = files.filter(f => !isPdf(f) && /^image\//.test(f.type || 'image/'));
+  const skipped = files.length - pdfs.length - imgs.length, made = [], errs = [];
+  busy(true, 'Import…'); await tick();
+  for (const f of pdfs) {
+    const doc = blankDoc(baseName(f));
+    try { await importPdf(f, doc); if (doc.pages.length) { autoClassify(doc); await saveDoc(doc); made.push(doc); } }
+    catch (x) { for (const p of doc.pages) await Vault.deleteImage(p.id); errs.push(x.message); }
+  }
+  if (imgs.length) {
+    const doc = blankDoc(imgs.length === 1 || !/^(IMG|image|photo|\d)/i.test(baseName(imgs[0])) ? baseName(imgs[0]) : '');
+    for (let i = 0; i < imgs.length; i++) {
+      $('busyTxt').textContent = `Image ${i + 1} sur ${imgs.length}…`; await tick();
+      try { await addRawPage(doc, Imaging.scaled(await Imaging.load(imgs[i]), 2400)); } catch { errs.push(`« ${imgs[i].name} » illisible`); }
+    }
+    if (doc.pages.length) { await saveDoc(doc); made.push(doc); }
+  }
+  busy(false);
+  if (errs.length || skipped) toast([...errs, skipped ? `${skipped} fichier(s) ignoré(s) : seuls les PDF et les images sont acceptés` : ''].filter(Boolean).join(' · '), 6000);
+  if (made.length === 1) { await openDoc(made[0]); if (!errs.length) toast(`Importé : ${made[0].pages.length} page${made[0].pages.length > 1 ? 's' : ''}`); }
+  else if (made.length) { renderLibrary(); show('library'); if (!errs.length) toast(`${made.length} documents importés`); }
+}
+$('fileImport').addEventListener('change', () => { const f = [...$('fileImport').files]; $('fileImport').value = ''; importFiles(f); });
+// Fichiers reçus par « Partager vers Feuillo » : déposés par le service worker, importés une fois le coffre ouvert.
+const SHARE_CACHE = 'feuillo-partage';
+async function sharedFiles() {
+  if (!('caches' in window)) return [];
+  const c = await caches.open(SHARE_CACHE), out = [];
+  for (const req of await c.keys()) {
+    const r = await c.match(req);
+    out.push(new File([await r.blob()], decodeURIComponent(r.headers.get('x-name') || 'fichier'), { type: r.headers.get('content-type') || '' }));
+    await c.delete(req);
+  }
+  return out;
+}
+async function importShared() {
+  if (!/[?&]partage=1/.test(location.search)) return;
+  history.replaceState(null, '', location.pathname);
+  try { const f = await sharedFiles(); if (f.length) await importFiles(f); } catch (x) { toast('Import impossible : ' + x.message); }
+}
+
 function newDoc() {
   const now = Date.now();
   S.doc = { id: uid(), title: 'Scan ' + new Date(now).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }),
     cat: S.filter !== 'Tous' ? S.filter : 'Divers', created: now, updated: now, pages: [], thumb: '' };
+  if (S.folder && S.folder !== SIGNED) S.doc.folder = S.folder;
 }
 async function nextFile() {
   const f = S.queue.shift();
@@ -513,10 +709,16 @@ async function pageMenuAction(i, a) {
 $('docMenu').onclick = async () => {
   const others = S.docs.filter(d => d !== S.doc);
   const a = await sheet(S.doc.title, [
+    { label: S.doc.folder ? `Dossier : ${S.doc.folder} (changer…)` : 'Ranger dans un dossier…', value: 'folder' },
     ...(others.length ? [{ label: 'Fusionner avec un autre document…', value: 'merge' }] : []),
     { label: 'Supprimer le document', value: 'del', danger: true },
   ]);
   if (a === 'del') return deleteDocAsk();
+  if (a === 'folder') {
+    const f = await pickFolder('Ranger dans :'); if (!f) return;
+    if (f === '__root') delete S.doc.folder; else S.doc.folder = f;
+    await saveDoc(S.doc); toast(f === '__root' ? 'Sorti du dossier' : `Rangé dans « ${f} »`); return;
+  }
   if (a !== 'merge') return;
   const o = await sheet('Ajouter à la fin de ce document :', others.map(d => ({ label: `${d.title} (${d.pages.length} p.)`, value: d })));
   if (!o) return;
@@ -863,7 +1065,7 @@ $('placeOk').onclick = async () => {
     const w = page.width * $('sigSize').value / 100, h = w * img.naturalHeight / img.naturalWidth;
     x.globalCompositeOperation = 'multiply';
     x.drawImage(img, sigPos.x * page.width - w / 2, sigPos.y * page.height - h / 2, w, h);
-    await Vault.putImage(S.signPage.id, await Imaging.toBlob(page, 0.9));
+    await Vault.putImage(S.signPage.id, await Imaging.toBlob(page, 0.9)); S.doc.signed = true;
     if (S.doc.pages[0] === S.signPage) await refreshThumb(S.doc);
     await saveDoc(S.doc); S.placePage = null; busy(false); openDoc(S.doc); toast('Page signée');
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
