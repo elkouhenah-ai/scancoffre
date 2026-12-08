@@ -184,28 +184,67 @@ const Imaging = (() => {
     bx.filter = 'blur(4px)'; bx.imageSmoothingQuality = 'high'; bx.drawImage(sm, 0, 0, src.width, src.height);
     return bx.getImageData(0, 0, src.width, src.height).data;
   }
-  function apply(src, mode, bright = 0, contr = 0) {
-    const out = canvas(src.width, src.height), oc = ctx2d(out);
-    oc.drawImage(src, 0, 0);
-    const id = oc.getImageData(0, 0, out.width, out.height), d = id.data, n = d.length;
+  // Étape 1 (mise en cache) : filtre de base. Étape 2 : réglages fins.
+  const baseCache = new WeakMap();
+  function base(src, mode, thr) {
+    const key = mode + '|' + thr, hit = baseCache.get(src);
+    if (hit && hit.key === key) return hit.data;
+    const c = canvas(src.width, src.height), x = ctx2d(c); x.drawImage(src, 0, 0);
+    const d = x.getImageData(0, 0, c.width, c.height).data, n = d.length;
     if (mode !== 'orig') {
       const bg = background(src);
-      for (let i = 0; i < n; i += 4) for (let c = 0; c < 3; c++) d[i + c] = Math.min(255, d[i + c] * 255 / Math.max(40, bg[i + c]));
+      for (let i = 0; i < n; i += 4) for (let k = 0; k < 3; k++) d[i + k] = Math.min(255, d[i + k] * 255 / Math.max(40, bg[i + k]));
       const hist = new Uint32Array(256);
       for (let i = 0; i < n; i += 4) hist[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8]++;
       let acc = 0, bp = 0; const lim = n / 4 * 0.02; while (bp < 200 && (acc += hist[bp]) < lim) bp++;
       const k = 255 / Math.max(30, 245 - bp);
-      for (let i = 0; i < n; i += 4) for (let c = 0; c < 3; c++) d[i + c] = (d[i + c] - bp) * k;
+      for (let i = 0; i < n; i += 4) for (let c2 = 0; c2 < 3; c2++) d[i + c2] = (d[i + c2] - bp) * k;
       if (mode === 'gray' || mode === 'bw') {
         const g = new Uint8ClampedArray(n / 4);
         for (let i = 0, j = 0; i < n; i += 4, j++) g[j] = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
-        const t = mode === 'bw' ? Math.min(otsu(g) + 10, 215) : -1;
+        const t = mode === 'bw' ? Math.max(20, Math.min(otsu(g) + 10 + thr, 240)) : -1;
         for (let i = 0, j = 0; i < n; i += 4, j++) { const v = t < 0 ? g[j] : (g[j] > t ? 255 : 0); d[i] = d[i + 1] = d[i + 2] = v; }
       }
     }
-    if (bright || contr) {
-      const c = contr * 2.5, f = (259 * (c + 255)) / (255 * (259 - c)), b = bright * 1.5;
-      for (let i = 0; i < n; i += 4) for (let k = 0; k < 3; k++) d[i + k] = (d[i + k] - 128) * f + 128 + b;
+    baseCache.set(src, { key, data: d });
+    return d;
+  }
+  // o : bright, contr, blacks, whites, mids, sharp, sat (-100…100 ou 0…100), auto (bool), thr (seuil N&B)
+  function apply(src, mode, o = {}) {
+    const W = src.width, H = src.height, b = base(src, mode, o.thr || 0);
+    const out = canvas(W, H), oc = ctx2d(out), id = oc.createImageData(W, H), d = id.data, n = d.length;
+    d.set(b);
+    // Netteté (masque flou) : renforce les contours des lettres.
+    if (o.sharp > 0 && mode !== 'bw') {
+      const a = o.sharp / 40, src2 = new Uint8ClampedArray(b), row = W * 4;
+      for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+        const i = y * row + x * 4;
+        for (let c = 0; c < 3; c++) {
+          const m = (src2[i - 4 + c] + src2[i + 4 + c] + src2[i - row + c] + src2[i + row + c]) / 4;
+          d[i + c] = src2[i + c] + a * (src2[i + c] - m);
+        }
+      }
+    }
+    // Courbe de tons commune aux trois canaux.
+    let lo = 0, hi = 255;
+    if (o.auto) {
+      const h = new Uint32Array(256); for (let i = 0; i < n; i += 4) h[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8]++;
+      const lim = n / 4 * 0.005; let acc = 0; while (lo < 250 && (acc += h[lo]) < lim) lo++;
+      acc = 0; while (hi > lo + 5 && (acc += h[hi]) < lim) hi--;
+    }
+    lo += (o.blacks || 0) * 1.2; hi -= (o.whites || 0) * 1.2; if (hi < lo + 10) hi = lo + 10;
+    const gam = Math.pow(2, -(o.mids || 0) / 50), cc = (o.contr || 0) * 2.5, f = (259 * (cc + 255)) / (255 * (259 - cc)), br = (o.bright || 0) * 1.5;
+    const lut = new Uint8ClampedArray(256);
+    for (let v = 0; v < 256; v++) {
+      let t = Math.min(1, Math.max(0, (v - lo) / (hi - lo)));
+      t = Math.pow(t, gam) * 255;
+      lut[v] = (t - 128) * f + 128 + br;
+    }
+    const sat = 1 + (o.sat || 0) / 100, doSat = sat !== 1 && mode !== 'gray' && mode !== 'bw';
+    for (let i = 0; i < n; i += 4) {
+      let r = lut[d[i]], g = lut[d[i + 1]], bl = lut[d[i + 2]];
+      if (doSat) { const l = r * 0.3 + g * 0.59 + bl * 0.11; r = l + (r - l) * sat; g = l + (g - l) * sat; bl = l + (bl - l) * sat; }
+      d[i] = r; d[i + 1] = g; d[i + 2] = bl; d[i + 3] = 255;
     }
     oc.putImageData(id, 0, 0);
     return out;

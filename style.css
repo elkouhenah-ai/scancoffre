@@ -98,3 +98,14 @@ dialog::backdrop{background:#0008}
 .meta-row select,#dlgIn{flex:1;font:inherit;font-size:16px;min-height:44px;padding:0 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
 #dlgIn{width:100%;margin-bottom:14px}
 .hint2{margin:-4px 12px 12px;font-size:13px;color:var(--mute)}
+.tune{padding:0 12px calc(12px + env(safe-area-inset-bottom))}
+.tune-top{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px}
+.chip-btn{flex:none;font:inherit;font-size:14px;min-height:40px;padding:0 14px;border-radius:20px;border:1px solid #2b3a36;background:#16211e;color:#eef4f2;cursor:pointer}
+.chip-btn[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#1d1406;font-weight:600}
+.tune .sliders{padding:4px 4px 0;max-height:34vh;overflow-y:auto}
+.sliders label{grid-template-columns:96px 1fr 38px!important}
+.sliders output{font-size:13px;text-align:right;color:#b9c9c5;font-variant-numeric:tabular-nums}
+.sliders:not(.more) .adv{display:none}
+#adjust:not([data-mode=bw]) .bw-only{display:none}
+#adjust[data-mode=gray] .color-only,#adjust[data-mode=bw] .color-only,#adjust[data-mode=bw] label:has([data-o=sharp]){display:none}
+.show-pass{justify-self:start;font-size:14px;color:#cfe2dd;text-decoration:underline;min-height:36px}

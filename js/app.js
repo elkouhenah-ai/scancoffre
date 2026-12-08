@@ -46,6 +46,12 @@ async function initLock() {
   $('pass1').autocomplete = creating ? 'new-password' : 'current-password';
   show('lock'); $('pass1').focus();
 }
+$('showPass').onclick = () => {
+  const vis = $('pass1').type === 'password';
+  $('pass1').type = $('pass2').type = vis ? 'text' : 'password';
+  $('showPass').textContent = vis ? 'Masquer le code' : 'Afficher le code';
+  $('showPass').setAttribute('aria-pressed', vis);
+};
 $('lockForm').addEventListener('submit', async e => {
   e.preventDefault();
   const p1 = $('pass1').value, err = $('lockErr'); err.textContent = '';
@@ -55,7 +61,7 @@ $('lockForm').addEventListener('submit', async e => {
   try {
     if (creating) await Vault.create(p1);
     else if (!(await Vault.unlock(p1))) { busy(false); err.textContent = 'Code incorrect.'; return; }
-    $('pass1').value = $('pass2').value = '';
+    $('pass1').value = $('pass2').value = ''; $('pass1').type = $('pass2').type = 'password'; $('showPass').textContent = 'Afficher le code';
     S.docs = await Vault.listDocs();
     busy(false); renderLibrary(); show('library'); armAutolock();
   } catch (x) { busy(false); err.textContent = 'Erreur : ' + x.message; }
@@ -180,7 +186,7 @@ $('cropOk').onclick = async () => {
   busy(true, 'Redressement…'); await tick();
   S.warped = Imaging.warp(S.src, S.quad);
   S.preview = Imaging.scaled(S.warped, 1000);
-  busy(false); show('adjust'); renderAdjust();
+  busy(false); $('adjust').dataset.mode = S.mode; show('adjust'); renderAdjust();
 };
 
 // ---------- retouche ----------
@@ -188,29 +194,37 @@ let adjRaf = 0;
 function renderAdjust() {
   cancelAnimationFrame(adjRaf);
   adjRaf = requestAnimationFrame(() => {
-    const out = Imaging.apply(S.preview, S.mode, +$('sBright').value, +$('sContr').value), cv = $('adjCanvas');
+    const out = Imaging.apply(S.preview, S.mode, tuneOpts()), cv = $('adjCanvas');
     cv.width = out.width; cv.height = out.height; cv.getContext('2d').drawImage(out, 0, 0);
   });
 }
 $('filters').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
-  S.mode = b.dataset.f;
+  S.mode = b.dataset.f; $('adjust').dataset.mode = S.mode;
   for (const x of $('filters').children) x.classList.toggle('on', x === b);
   renderAdjust();
 };
-$('sBright').oninput = $('sContr').oninput = renderAdjust;
+const sliders = [...document.querySelectorAll('#sliders input')];
+function tuneOpts() {
+  const o = { auto: $('tAuto').getAttribute('aria-pressed') === 'true' };
+  for (const r of sliders) { o[r.dataset.o] = +r.value; r.nextElementSibling.textContent = r.value > 0 ? '+' + r.value : r.value; }
+  return o;
+}
+for (const r of sliders) r.oninput = renderAdjust;
+$('tAuto').onclick = () => { const b = $('tAuto'); b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); renderAdjust(); };
+$('tMore').onclick = () => { const on = $('sliders').classList.toggle('more'); $('tMore').setAttribute('aria-expanded', on); $('tMore').textContent = on ? 'Moins' : 'Plus de réglages'; };
+$('tReset').onclick = () => { for (const r of sliders) r.value = 0; $('tAuto').setAttribute('aria-pressed', 'false'); renderAdjust(); };
 $('adjBack').onclick = () => { show('crop'); drawCrop(); };
 $('adjOk').onclick = async () => {
   busy(true, 'Enregistrement chiffré…'); await tick();
   try {
-    const out = Imaging.apply(S.warped, S.mode, +$('sBright').value, +$('sContr').value);
+    const out = Imaging.apply(S.warped, S.mode, tuneOpts());
     const blob = await Imaging.toBlob(out), id = uid();
     await Vault.putImage(id, blob);
     S.doc.pages.push({ id, w: out.width, h: out.height, ocr: '' });
     if (S.doc.pages.length === 1) S.doc.thumb = Imaging.thumb(out);
     await saveDoc(S.doc);
     S.src = S.warped = S.preview = null;
-    $('sBright').value = $('sContr').value = 0;
     busy(false); toast(`Page ${S.doc.pages.length} ajoutée`); nextFile();
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
 };

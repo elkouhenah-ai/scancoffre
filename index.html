@@ -22,6 +22,7 @@
     <form id="lockForm" autocomplete="off">
       <input id="pass1" type="password" inputmode="text" placeholder="Code secret" required minlength="6" autocomplete="current-password">
       <input id="pass2" type="password" placeholder="Confirmer le code" minlength="6" hidden autocomplete="new-password">
+      <button class="btn text show-pass" id="showPass" type="button" aria-pressed="false">Afficher le code</button>
       <button class="btn primary" id="lockBtn" type="submit">Déverrouiller</button>
       <p class="err" id="lockErr" role="alert"></p>
     </form>
@@ -80,9 +81,22 @@
     <button data-f="gray">Gris</button>
     <button data-f="bw">N&amp;B</button>
   </div>
-  <div class="sliders">
-    <label>Luminosité <input type="range" id="sBright" min="-80" max="80" value="0"></label>
-    <label>Contraste <input type="range" id="sContr" min="-80" max="80" value="0"></label>
+  <div class="tune">
+    <div class="tune-top">
+      <button class="chip-btn" id="tAuto" aria-pressed="false">Contraste auto</button>
+      <button class="chip-btn" id="tMore" aria-expanded="false">Plus de réglages</button>
+      <button class="chip-btn" id="tReset">Réinitialiser</button>
+    </div>
+    <div class="sliders" id="sliders">
+      <label>Luminosité <input type="range" data-o="bright" min="-80" max="80" value="0"><output></output></label>
+      <label>Contraste <input type="range" data-o="contr" min="-80" max="80" value="0"><output></output></label>
+      <label class="adv">Noirs <input type="range" data-o="blacks" min="0" max="80" value="0"><output></output></label>
+      <label class="adv">Blancs <input type="range" data-o="whites" min="0" max="80" value="0"><output></output></label>
+      <label class="adv">Tons moyens <input type="range" data-o="mids" min="-60" max="60" value="0"><output></output></label>
+      <label class="adv">Netteté <input type="range" data-o="sharp" min="0" max="100" value="0"><output></output></label>
+      <label class="adv color-only">Couleurs <input type="range" data-o="sat" min="-100" max="100" value="0"><output></output></label>
+      <label class="bw-only">Seuil N&amp;B <input type="range" data-o="thr" min="-60" max="60" value="0"><output></output></label>
+    </div>
   </div>
 </section>
 
