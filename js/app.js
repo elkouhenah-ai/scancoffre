@@ -67,6 +67,7 @@ $('lockForm').addEventListener('submit', async e => {
   } catch (x) { busy(false); err.textContent = 'Erreur : ' + x.message; }
 });
 function lockNow() {
+  stopCamera();
   Vault.lock(); S.docs = []; S.doc = null; S.queue = []; S.src = S.warped = null;
   freeUrls(); $('ocrText').textContent = ''; $('q').value = '';
   initLock();
@@ -116,16 +117,23 @@ for (const inp of document.querySelectorAll('[data-import]')) inp.addEventListen
   const files = [...inp.files]; inp.value = '';
   if (!files.length) return;
   if ($('idNext').open) $('idNext').close();
-  if ($('doc').hidden && !(S.idcard && S.idcard.parts.length)) {
-    const now = Date.now();
-    S.doc = { id: uid(), title: 'Scan ' + new Date(now).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }),
-      cat: S.filter !== 'Tous' ? S.filter : 'Divers', created: now, updated: now, pages: [], thumb: '' };
-  }
+  if ($('doc').hidden && !(S.idcard && S.idcard.parts.length)) newDoc();
   S.queue.push(...files); nextFile();
 });
+function newDoc() {
+  const now = Date.now();
+  S.doc = { id: uid(), title: 'Scan ' + new Date(now).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }),
+    cat: S.filter !== 'Tous' ? S.filter : 'Divers', created: now, updated: now, pages: [], thumb: '' };
+}
 async function nextFile() {
   const f = S.queue.shift();
-  if (!f) { return S.doc && S.doc.pages.length ? openDoc(S.doc) : (renderLibrary(), show('library')); }
+  $('cropAll').hidden = !S.queue.length || !!S.idcard;
+  if (!f) {
+    if (!(S.doc && S.doc.pages.length)) { S.autoOcr = false; renderLibrary(); show('library'); return; }
+    await openDoc(S.doc);
+    if (S.autoOcr) { S.autoOcr = false; $('doOcr').click(); }
+    return;
+  }
   busy(true, 'Détection des bords…'); await tick();
   try {
     S.src = await Imaging.load(f);
@@ -235,21 +243,38 @@ $('adjOk').onclick = async () => {
     S.src = S.warped = S.preview = null;
     if (S.idcard) {
       S.idcard.parts.push(out);
-      if (S.idcard.parts.length < 2) { busy(false); $('idNext').showModal(); return; }
+      if (S.idcard.parts.length < 2) { busy(false); if (S.queue.length) nextFile(); else $('idNext').showModal(); return; }
       out = composeId(S.idcard.parts); S.idcard = null;
     }
     await addPageCanvas(out);
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
 };
-async function addPageCanvas(out) {
-  busy(true, 'Enregistrement chiffré…');
+async function storePage(out) {
   const blob = await Imaging.toBlob(out), id = uid();
   await Vault.putImage(id, blob);
   S.doc.pages.push({ id, w: out.width, h: out.height, ocr: '' });
   if (S.doc.pages.length === 1) S.doc.thumb = Imaging.thumb(out);
-  await saveDoc(S.doc);
+}
+async function addPageCanvas(out) {
+  busy(true, 'Enregistrement chiffré…');
+  await storePage(out); await saveDoc(S.doc);
   busy(false); toast(`Page ${S.doc.pages.length} ajoutée`); nextFile();
 }
+// Valide la page affichée et toutes les suivantes du lot, avec les bords détectés et le filtre choisi.
+$('cropAll').onclick = async () => {
+  const total = S.queue.length + 1, o = tuneOpts();
+  busy(true, `Traitement de ${total} pages…`); await tick();
+  try {
+    const items = [{ src: S.src, quad: S.quad }, ...S.queue.splice(0)];
+    for (let i = 0; i < items.length; i++) {
+      $('busyTxt').textContent = `Page ${i + 1} sur ${total}…`; await tick();
+      let src = items[i].src, quad = items[i].quad;
+      if (!src) { src = await Imaging.load(items[i]); quad = Imaging.detect(src) || insetQuad(src, 0); }
+      await storePage(Imaging.apply(Imaging.warp(src, quad), S.mode, o));
+    }
+    S.src = null; await saveDoc(S.doc); busy(false); toast(`${total} pages ajoutées`); nextFile();
+  } catch (x) { busy(false); toast('Erreur : ' + x.message); }
+};
 async function saveDoc(doc) {
   await Vault.saveDoc(doc);
   if (!S.docs.includes(doc)) S.docs.unshift(doc);
@@ -471,8 +496,8 @@ $('libMenu').onclick = async () => {
     { label: 'Sauvegarder le coffre (Drive, e-mail…)', value: 'backup' },
     { label: 'Restaurer une sauvegarde', value: 'restore' },
   ]);
-  if (a === 'id') { S.idcard = { parts: [] }; document.querySelector('#library label.big input').click(); }
-  else if (a === 'qr') $('qrIn').click();
+  if (a === 'id') openCamera('id');
+  else if (a === 'qr') openCamera('qr');
   else if (a === 'backup') backup();
   else if (a === 'restore') $('restoreIn').click();
 };
@@ -499,29 +524,158 @@ $('idSkip').onclick = async () => {
 };
 
 // ---------- QR code ----------
+async function findQr(c) {
+  if ('BarcodeDetector' in window) {
+    try { const r = await new BarcodeDetector({ formats: ['qr_code'] }).detect(c); if (r[0]) return r[0].rawValue; } catch { /* repli */ }
+  }
+  if (window.jsQR) {
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height), r = jsQR(d.data, c.width, c.height);
+    if (r) return r.data;
+  }
+  return null;
+}
+async function showQr(txt) {
+  const url = /^https?:\/\/\S+$/i.test(txt.trim());
+  const a = await sheet(txt.length > 300 ? txt.slice(0, 300) + '…' : txt, [
+    { label: 'Copier le texte', value: 'copy' }, ...(url ? [{ label: 'Ouvrir le lien', value: 'open' }] : []),
+  ]);
+  if (a === 'copy') { try { await navigator.clipboard.writeText(txt); toast('Copié'); } catch { toast('Copie refusée'); } }
+  if (a === 'open') window.open(txt.trim(), '_blank', 'noopener');
+}
 $('qrIn').onchange = async () => {
   const f = $('qrIn').files[0]; $('qrIn').value = ''; if (!f) return;
   busy(true, 'Recherche du QR code…'); await tick();
   try {
-    const c = Imaging.scaled(await Imaging.load(f), 1400);
-    let txt = null;
-    if ('BarcodeDetector' in window) {
-      try { const r = await new BarcodeDetector({ formats: ['qr_code'] }).detect(c); if (r[0]) txt = r[0].rawValue; } catch { /* repli */ }
-    }
-    if (txt === null && window.jsQR) {
-      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height), r = jsQR(d.data, c.width, c.height);
-      if (r) txt = r.data;
-    }
-    busy(false);
+    const txt = await findQr(Imaging.scaled(await Imaging.load(f), 1400)); busy(false);
     if (txt === null) return toast('Aucun QR code trouvé. Rapprochez-vous et réessayez.');
-    const url = /^https?:\/\/\S+$/i.test(txt.trim());
-    const a = await sheet(txt.length > 300 ? txt.slice(0, 300) + '…' : txt, [
-      { label: 'Copier le texte', value: 'copy' }, ...(url ? [{ label: 'Ouvrir le lien', value: 'open' }] : []),
-    ]);
-    if (a === 'copy') { try { await navigator.clipboard.writeText(txt); toast('Copié'); } catch { toast('Copie refusée'); } }
-    if (a === 'open') window.open(txt.trim(), '_blank', 'noopener');
+    showQr(txt);
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
 };
+
+// ---------- prise de vue intégrée ----------
+const Cam = { stream: null, track: null, mode: 'scan', lot: false, shots: [], timer: 0, append: false, quad: null, back: 'library' };
+const HINTS = { scan: 'Cadrez le document', text: 'Le texte sera lu après la prise', id: 'Recto de la carte', qr: 'Visez le QR code' };
+function camHint(t) { $('camHint').textContent = t || HINTS[Cam.mode]; }
+function stopCamera() {
+  clearTimeout(Cam.timer); Cam.timer = 0;
+  if (Cam.stream) Cam.stream.getTracks().forEach(t => t.stop());
+  Cam.stream = Cam.track = null; $('camVideo').srcObject = null; $('camSvg').innerHTML = '';
+}
+async function startStream() {
+  stopCamera();
+  const hd = $('camHD').getAttribute('aria-pressed') === 'true';
+  Cam.stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: hd ? 3840 : 1920 }, height: { ideal: hd ? 2160 : 1080 } } });
+  Cam.track = Cam.stream.getVideoTracks()[0];
+  const caps = Cam.track.getCapabilities ? Cam.track.getCapabilities() : {};
+  $('camTorch').hidden = !caps.torch; $('camTorch').setAttribute('aria-pressed', 'false');
+  const v = $('camVideo'); v.srcObject = Cam.stream; await v.play().catch(() => {});
+  Cam.timer = setTimeout(camLoop, 400);
+}
+function setCamMode(m) {
+  Cam.mode = m;
+  for (const b of $('camModes').children) { const on = b.dataset.m === m; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); }
+  $('camShot').classList.toggle('qr', m === 'qr');
+  document.querySelector('.cam-batch').hidden = m === 'qr' || m === 'id';
+  if (m === 'id' || m === 'qr') setLot(false);
+  Cam.shots = []; updateShots(); camHint();
+}
+function setLot(on) { Cam.lot = on; $('camLot').setAttribute('aria-checked', on); $('camSingle').setAttribute('aria-checked', !on); }
+function updateShots() {
+  const n = Cam.shots.length; $('camCount').textContent = n; $('camDone').disabled = !n;
+  const th = $('camThumb'); if (th.dataset.url) URL.revokeObjectURL(th.dataset.url);
+  if (n) { th.dataset.url = URL.createObjectURL(Cam.shots[n - 1]); th.style.backgroundImage = `url("${th.dataset.url}")`; }
+  else { th.style.backgroundImage = ''; delete th.dataset.url; }
+}
+async function openCamera(mode = 'scan') {
+  Cam.append = !$('doc').hidden; Cam.back = Cam.append ? 'doc' : 'library';
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { (mode === 'qr' ? $('qrIn') : $('nativeCam')).click(); return; }
+  setCamMode(mode); show('camera');
+  try { await startStream(); }
+  catch (x) {
+    closeCamera();
+    toast('Accès à la caméra refusé : autorisez-le dans les réglages du navigateur, ou utilisez « Importer ».', 6000);
+  }
+}
+function closeCamera() { stopCamera(); Cam.shots = []; updateShots(); if (Cam.back === 'doc' && S.doc) show('doc'); else { renderLibrary(); show('library'); } }
+// Détection en continu : contour du document, ou lecture du QR code.
+const camSmall = Imaging.canvas(1, 1);
+async function camLoop() {
+  const v = $('camVideo');
+  if (!Cam.stream || $('camera').hidden) return;
+  if (v.videoWidth) {
+    const k = Math.min(1, 480 / Math.max(v.videoWidth, v.videoHeight));
+    camSmall.width = Math.round(v.videoWidth * k); camSmall.height = Math.round(v.videoHeight * k);
+    camSmall.getContext('2d', { willReadFrequently: true }).drawImage(v, 0, 0, camSmall.width, camSmall.height);
+    if (Cam.mode === 'qr') {
+      const txt = await findQr(camSmall);
+      if (txt !== null) { closeCamera(); showQr(txt); return; }
+      $('camSvg').innerHTML = '';
+    } else {
+      const q = Imaging.detect(camSmall);
+      Cam.quad = q ? q.map(([x, y]) => [x / camSmall.width, y / camSmall.height]) : null;
+      drawCamQuad();
+    }
+  }
+  Cam.timer = setTimeout(camLoop, 300);
+}
+function drawCamQuad() {
+  const v = $('camVideo'), r = $('camView').getBoundingClientRect();
+  if (!Cam.quad || !v.videoWidth) { $('camSvg').innerHTML = ''; return; }
+  const s = Math.max(r.width / v.videoWidth, r.height / v.videoHeight), ox = (r.width - v.videoWidth * s) / 2, oy = (r.height - v.videoHeight * s) / 2;
+  const pts = Cam.quad.map(([x, y]) => `${ox + x * v.videoWidth * s},${oy + y * v.videoHeight * s}`).join(' ');
+  $('camSvg').innerHTML = `<polygon points="${pts}"/>`;
+}
+async function grabFrame() {
+  const v = $('camVideo'), c = Imaging.canvas(v.videoWidth, v.videoHeight);
+  c.getContext('2d').drawImage(v, 0, 0);
+  return c;
+}
+$('camShot').onclick = async () => {
+  const v = $('camVideo'); if (!v.videoWidth) return;
+  const c = await grabFrame();
+  if (Cam.mode === 'qr') {
+    const txt = await findQr(Imaging.scaled(c, 1400));
+    if (txt === null) return camHint('Aucun QR code lu : rapprochez-vous');
+    closeCamera(); return showQr(txt);
+  }
+  $('camView').animate([{ opacity: 0.3 }, { opacity: 1 }], { duration: 180 });
+  const blob = await Imaging.toBlob(c, 0.92);
+  Cam.shots.push(new File([blob], `prise-${Cam.shots.length + 1}.jpg`, { type: 'image/jpeg' })); updateShots();
+  if (Cam.mode === 'id') { if (Cam.shots.length === 1) return camHint('Retournez la carte : photographiez le verso'); return camFinish(); }
+  if (Cam.lot) return camHint(`${Cam.shots.length} page${Cam.shots.length > 1 ? 's' : ''} prise${Cam.shots.length > 1 ? 's' : ''}`);
+  camFinish();
+};
+function camFinish(files) {
+  const list = files || Cam.shots.slice(), mode = Cam.mode;
+  stopCamera(); Cam.shots = []; updateShots();
+  if (!list.length) return closeCamera();
+  if (!Cam.append) newDoc();
+  S.autoOcr = mode === 'text';
+  S.idcard = mode === 'id' ? { parts: [] } : null;
+  S.queue.push(...list); nextFile();
+}
+$('camDone').onclick = () => camFinish();
+$('camClose').onclick = closeCamera;
+$('camImport').onchange = () => { const f = [...$('camImport').files]; $('camImport').value = ''; if (f.length) { if (Cam.mode === 'qr') setCamMode('scan'); camFinish(f); } };
+$('camModes').onclick = e => { const b = e.target.closest('button'); if (b) setCamMode(b.dataset.m); };
+$('camSingle').onclick = () => setLot(false);
+$('camLot').onclick = () => setLot(true);
+$('camHD').onclick = async () => {
+  const b = $('camHD'); b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true');
+  try { await startStream(); } catch { toast('Qualité non disponible'); }
+};
+$('camTorch').onclick = async () => {
+  const b = $('camTorch'), on = b.getAttribute('aria-pressed') !== 'true';
+  try { await Cam.track.applyConstraints({ advanced: [{ torch: on }] }); b.setAttribute('aria-pressed', on); } catch { toast('Flash indisponible'); }
+};
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (Cam.stream) stopCamera(); }
+  else if (!$('camera').hidden && Vault.unlocked) startStream().catch(() => closeCamera());
+});
+addEventListener('resize', () => { if (!$('camera').hidden) drawCamQuad(); });
+$('openCam').onclick = () => openCamera('scan');
+$('addPage').onclick = () => openCamera('scan');
 
 // ---------- sauvegarde / restauration ----------
 async function backup() {

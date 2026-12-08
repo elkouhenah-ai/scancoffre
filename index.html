@@ -45,7 +45,8 @@
   <p id="empty" class="empty" hidden>Aucun document. Touchez « Scanner » pour commencer.</p>
   <div class="fab-row">
     <label class="btn ghost">Importer<input type="file" accept="image/*" multiple hidden data-import></label>
-    <label class="btn primary big"><span class="plus" aria-hidden="true">+</span>Scanner<input type="file" accept="image/*" capture="environment" hidden data-import></label>
+    <button class="btn primary big" id="openCam"><span class="plus" aria-hidden="true">+</span>Scanner</button>
+    <input type="file" accept="image/*" capture="environment" hidden data-import id="nativeCam">
   </div>
 </section>
 
@@ -64,6 +65,7 @@
     <button class="btn tool" id="cropAuto">Détecter</button>
     <button class="btn tool" id="cropFull">Tout</button>
     <button class="btn tool" id="cropRot">Pivoter</button>
+    <button class="btn tool" id="cropAll" hidden>Tout valider</button>
   </div>
   <p class="note" id="cropNote"></p>
 </section>
@@ -133,7 +135,7 @@
   <div class="actions">
     <button class="btn primary" id="sharePdf">Partager en PDF</button>
     <button class="btn primary" id="shareJpg">Partager en photo</button>
-    <label class="btn ghost">+ Page<input type="file" accept="image/*" capture="environment" hidden data-import></label>
+    <button class="btn ghost" id="addPage">+ Page</button>
     <button class="btn ghost" id="doOcr">Lire le texte</button>
     <button class="btn ghost" id="savePdf">Enregistrer le PDF</button>
   </div>
@@ -143,6 +145,41 @@
     <div class="ocr-tools"><button class="btn text" id="copyTxt">Copier</button></div>
     <pre id="ocrText"></pre>
   </details>
+</section>
+
+<!-- Prise de vue -->
+<section id="camera" class="screen cam" hidden>
+  <header class="cam-top">
+    <button class="icon-btn" id="camClose" aria-label="Fermer la caméra"><svg viewBox="0 0 24 24"><path d="M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6L19 6.4 17.6 5 12 10.6z"/></svg></button>
+    <span class="cam-hint" id="camHint" role="status"></span>
+    <button class="icon-btn" id="camTorch" aria-label="Flash" aria-pressed="false" hidden><svg viewBox="0 0 24 24"><path d="M7 2h10l-4 7h4l-8 13 2-9H7z"/></svg></button>
+    <button class="cam-pill" id="camHD" aria-pressed="true">HD</button>
+  </header>
+  <div class="cam-view" id="camView">
+    <video id="camVideo" playsinline muted autoplay></video>
+    <svg id="camSvg" aria-hidden="true"></svg>
+    <div class="cam-batch" role="radiogroup" aria-label="Type de prise">
+      <button id="camSingle" role="radio" aria-checked="true">Simple</button>
+      <button id="camLot" role="radio" aria-checked="false">Lot</button>
+    </div>
+  </div>
+  <div class="cam-modes" id="camModes" role="tablist" aria-label="Modes">
+    <button role="tab" data-m="text">Extraire le texte</button>
+    <button role="tab" data-m="scan" class="on" aria-selected="true">Scanner</button>
+    <button role="tab" data-m="id">Carte d'identité</button>
+    <button role="tab" data-m="qr">QR code</button>
+  </div>
+  <div class="cam-bottom">
+    <label class="cam-side">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zm2 2v8l4-4 3 3 2-2 3 3V7zm9 1.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z"/></svg>
+      Importer<input type="file" accept="image/*" multiple hidden id="camImport">
+    </label>
+    <button class="shutter" id="camShot" aria-label="Prendre la photo"></button>
+    <button class="cam-side" id="camDone" disabled>
+      <span class="cam-thumb" id="camThumb"><b id="camCount">0</b></span>
+      Terminé
+    </button>
+  </div>
 </section>
 
 <!-- Signature -->
