@@ -250,7 +250,7 @@ const Imaging = (() => {
     return out;
   }
 
-  const toBlob = (c, q = 0.88) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
+  const toBlob = (c, q = 0.82) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
   const thumb = c => scaled(c, 200).toDataURL('image/jpeg', 0.7);
 
   return { load, scaled, rotate, detect, order, warp, apply, toBlob, thumb, canvas };

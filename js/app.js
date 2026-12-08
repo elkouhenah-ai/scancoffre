@@ -319,6 +319,19 @@ $('copyTxt').onclick = async () => {
 
 // ---------- export / partage ----------
 function blobToDataURL(b) { return new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(b); }); }
+// Taille d'envoi : côté le plus long en pixels et qualité JPEG.
+const QUALITY = {
+  compact: { max: 1600, q: 0.6, label: 'Compacte' },   // ≈ 135 ppp sur A4, lisible et léger
+  standard: { max: 2000, q: 0.72, label: 'Standard' }, // ≈ 170 ppp
+  high: { max: 0, q: 0, label: 'Haute qualité' },     // image enregistrée, sans recompression
+};
+const qPref = () => { try { return localStorage.getItem('exportQ') || 'compact'; } catch { return 'compact'; } };
+async function exportImage(p) {
+  const blob = await Vault.getImage(p.id), Q = QUALITY[$('expQ').value] || QUALITY.compact;
+  if (!Q.max) return blob;
+  const c = Imaging.scaled(await Imaging.load(blob), Q.max), out = await Imaging.toBlob(c, Q.q);
+  return out.size < blob.size ? out : blob;
+}
 async function buildPdf(doc) {
   const { jsPDF } = window.jspdf; let pdf = null;
   for (const p of doc.pages) {
@@ -326,31 +339,38 @@ async function buildPdf(doc) {
     if (!pdf) pdf = new jsPDF({ orientation: land ? 'l' : 'p', unit: 'mm', format: 'a4', compress: true });
     else pdf.addPage('a4', land ? 'l' : 'p');
     const k = Math.min(W / p.w, H / p.h), w = p.w * k, h = p.h * k;
-    pdf.addImage(await blobToDataURL(await Vault.getImage(p.id)), 'JPEG', (W - w) / 2, (H - h) / 2, w, h, undefined, 'FAST');
+    pdf.addImage(await blobToDataURL(await exportImage(p)), 'JPEG', (W - w) / 2, (H - h) / 2, w, h, undefined, 'NONE');
   }
   pdf.setProperties({ title: doc.title, creator: 'ScanCoffre' });
   return new File([pdf.output('blob')], fileName(doc.title) + '.pdf', { type: 'application/pdf' });
 }
 async function jpegFiles(doc) {
   const out = [], n = doc.pages.length;
-  for (let i = 0; i < n; i++) out.push(new File([await Vault.getImage(doc.pages[i].id)], fileName(doc.title) + (n > 1 ? `-${i + 1}` : '') + '.jpg', { type: 'image/jpeg' }));
+  for (let i = 0; i < n; i++) out.push(new File([await exportImage(doc.pages[i])], fileName(doc.title) + (n > 1 ? `-${i + 1}` : '') + '.jpg', { type: 'image/jpeg' }));
   return out;
 }
+const fmtSize = b => b < 1e6 ? Math.max(1, Math.round(b / 1024)) + ' Ko' : (b / 1048576).toFixed(1).replace('.', ',') + ' Mo';
 async function doShare(make, label) {
   busy(true, `Préparation ${label}…`); await tick();
   try {
     const files = await make(S.doc); busy(false);
+    const total = files.reduce((s, f) => s + f.size, 0);
+    if (total > 20 * 1048576 && !(await dialog(`Les fichiers font ${fmtSize(total)}, au-delà de la limite de beaucoup de messageries (20 à 25 Mo). Choisissez la taille « Compacte » ou envoyez quand même.`, { ok: 'Envoyer quand même' }))) return;
     const r = await Platform.share(files, S.doc.title);
-    if (r === 'saved') toast('Partage indisponible ici : fichier enregistré dans Téléchargements');
+    if (r === 'saved') toast(`Fichier enregistré (${fmtSize(total)}) : le partage n'est pas disponible ici`);
+    else if (r === 'shared') toast(`Envoyé : ${fmtSize(total)}`);
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
 }
 $('sharePdf').onclick = () => doShare(async d => [await buildPdf(d)], 'du PDF');
 $('shareJpg').onclick = () => doShare(jpegFiles, 'des photos');
 $('savePdf').onclick = async () => {
   busy(true, 'Préparation du PDF…'); await tick();
-  try { const f = await buildPdf(S.doc); busy(false); await Platform.save(f); toast('PDF enregistré'); }
+  try { const f = await buildPdf(S.doc); busy(false); await Platform.save(f); toast(`PDF enregistré (${fmtSize(f.size)})`); }
   catch (x) { busy(false); toast('Erreur : ' + x.message); }
 };
+
+$('expQ').value = qPref();
+$('expQ').onchange = () => { try { localStorage.setItem('exportQ', $('expQ').value); } catch {} };
 
 // ---------- démarrage ----------
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !Platform.native) {

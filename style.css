@@ -109,3 +109,4 @@ dialog::backdrop{background:#0008}
 #adjust:not([data-mode=bw]) .bw-only{display:none}
 #adjust[data-mode=gray] .color-only,#adjust[data-mode=bw] .color-only,#adjust[data-mode=bw] label:has([data-o=sharp]){display:none}
 .show-pass{justify-self:start;font-size:14px;color:#cfe2dd;text-decoration:underline;min-height:36px}
+.meta-row label{min-width:104px}
