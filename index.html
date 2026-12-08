@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ScanCoffre</title>
+<meta name="description" content="Scanner de documents : capture, recadrage, amélioration, reconnaissance de texte, export PDF/JPEG et coffre chiffré.">
+<meta name="theme-color" content="#0e4d45">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Écran de verrouillage -->
+<section id="lock" class="screen lock">
+  <div class="lock-box">
+    <img src="icons/icon.svg" alt="" class="logo">
+    <h1>ScanCoffre</h1>
+    <p id="lockMsg">Vos documents sont chiffrés sur cet appareil.</p>
+    <form id="lockForm" autocomplete="off">
+      <input id="pass1" type="password" inputmode="text" placeholder="Code secret" required minlength="6" autocomplete="current-password">
+      <input id="pass2" type="password" placeholder="Confirmer le code" minlength="6" hidden autocomplete="new-password">
+      <button class="btn primary" id="lockBtn" type="submit">Déverrouiller</button>
+      <p class="err" id="lockErr" role="alert"></p>
+    </form>
+    <p class="hint" id="lockHint" hidden>Choisissez un code d'au moins 6 caractères. <b>Sans ce code, les documents ne peuvent pas être récupérés</b> : il n'existe aucune réinitialisation.</p>
+  </div>
+</section>
+
+<!-- Bibliothèque -->
+<section id="library" class="screen" hidden>
+  <header class="bar">
+    <h2>Mes documents</h2>
+    <button class="icon-btn" id="lockNow" title="Verrouiller" aria-label="Verrouiller">
+      <svg viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V7a3 3 0 0 0-6 0z"/></svg>
+    </button>
+  </header>
+  <div class="search"><input id="q" type="search" placeholder="Rechercher (titre ou texte reconnu)" aria-label="Rechercher"></div>
+  <div class="chips" id="cats" role="tablist" aria-label="Catégories"></div>
+  <ul id="docList" class="doc-list"></ul>
+  <p id="empty" class="empty" hidden>Aucun document. Touchez « Scanner » pour commencer.</p>
+  <div class="fab-row">
+    <label class="btn ghost">Importer<input type="file" accept="image/*" multiple hidden data-import></label>
+    <label class="btn primary big">Scanner<input type="file" accept="image/*" capture="environment" hidden data-import></label>
+  </div>
+</section>
+
+<!-- Recadrage -->
+<section id="crop" class="screen dark" hidden>
+  <header class="bar">
+    <button class="btn text" id="cropCancel">Annuler</button>
+    <h2>Recadrer</h2>
+    <button class="btn text strong" id="cropOk">Suivant</button>
+  </header>
+  <div class="stage" id="cropStage">
+    <canvas id="cropCanvas"></canvas>
+    <svg id="cropSvg"></svg>
+  </div>
+  <div class="tools">
+    <button class="btn tool" id="cropAuto">Détecter</button>
+    <button class="btn tool" id="cropFull">Tout</button>
+    <button class="btn tool" id="cropRot">Pivoter</button>
+  </div>
+  <p class="note" id="cropNote"></p>
+</section>
+
+<!-- Retouche -->
+<section id="adjust" class="screen dark" hidden>
+  <header class="bar">
+    <button class="btn text" id="adjBack">Retour</button>
+    <h2>Améliorer</h2>
+    <button class="btn text strong" id="adjOk">Ajouter</button>
+  </header>
+  <div class="stage"><canvas id="adjCanvas"></canvas></div>
+  <div class="filters" id="filters">
+    <button data-f="orig">Original</button>
+    <button data-f="magic" class="on">Amélioré</button>
+    <button data-f="gray">Gris</button>
+    <button data-f="bw">N&amp;B</button>
+  </div>
+  <div class="sliders">
+    <label>Luminosité <input type="range" id="sBright" min="-80" max="80" value="0"></label>
+    <label>Contraste <input type="range" id="sContr" min="-80" max="80" value="0"></label>
+  </div>
+</section>
+
+<!-- Brouillon / Document -->
+<section id="doc" class="screen" hidden>
+  <header class="bar">
+    <button class="btn text" id="docBack">‹ Docs</button>
+    <input id="docTitle" class="title-input" aria-label="Titre du document">
+    <button class="icon-btn" id="docDel" title="Supprimer le document" aria-label="Supprimer le document">
+      <svg viewBox="0 0 24 24"><path d="M9 3h6l1 2h4v2H4V5h4zm-3 6h12l-1 12H7z"/></svg>
+    </button>
+  </header>
+  <div class="pages" id="pages"></div>
+  <div class="meta-row">
+    <label for="docCat">Catégorie</label>
+    <select id="docCat"></select>
+  </div>
+  <div class="actions">
+    <button class="btn primary" id="sharePdf">Partager en PDF</button>
+    <button class="btn primary" id="shareJpg">Partager en photo</button>
+    <label class="btn ghost">+ Page<input type="file" accept="image/*" capture="environment" hidden data-import></label>
+    <button class="btn ghost" id="doOcr">Lire le texte</button>
+    <button class="btn ghost" id="savePdf">Enregistrer le PDF</button>
+  </div>
+  <p class="hint2">Le partage ouvre le menu du téléphone : e-mail, WhatsApp, Drive…</p>
+  <details class="ocr" id="ocrBox">
+    <summary>Texte reconnu</summary>
+    <div class="ocr-tools"><button class="btn text" id="copyTxt">Copier</button></div>
+    <pre id="ocrText"></pre>
+  </details>
+</section>
+
+<!-- Fenêtre de dialogue et progression -->
+<div id="toast" class="toast" role="status" hidden></div>
+<div id="busy" class="busy" hidden><div class="busy-box"><div class="spin"></div><p id="busyTxt">Traitement…</p></div></div>
+<dialog id="dlg"><form method="dialog"><p id="dlgTxt"></p><input id="dlgIn" hidden maxlength="40"><div class="dlg-btns"><button value="no" class="btn ghost">Annuler</button><button value="yes" class="btn danger">Confirmer</button></div></form></dialog>
+
+<script src="vendor/jspdf.umd.min.js" defer></script>
+<script src="vendor/tesseract.min.js" defer></script>
+<script src="js/vault.js" defer></script>
+<script src="js/platform.js" defer></script>
+<script src="js/imaging.js" defer></script>
+<script src="js/app.js" defer></script>
+</body>
+</html>

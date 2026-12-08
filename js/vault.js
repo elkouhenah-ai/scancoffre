@@ -1,0 +1,92 @@
+// Coffre chiffré : AES-GCM 256 bits, clé dérivée du code secret par PBKDF2-SHA256.
+// Tout est chiffré : images, titres, texte reconnu, miniatures.
+'use strict';
+const Vault = (() => {
+  const DB = 'scancoffre', VER = 1, ITER = 600000;
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  let db = null, key = null;
+
+  function open() {
+    if (db) return Promise.resolve(db);
+    return new Promise((res, rej) => {
+      const r = indexedDB.open(DB, VER);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        for (const s of ['meta', 'docs', 'images']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
+      };
+      r.onsuccess = () => { db = r.result; res(db); };
+      r.onerror = () => rej(r.error);
+    });
+  }
+  async function tx(store, mode, fn) {
+    const d = await open();
+    return new Promise((res, rej) => {
+      const t = d.transaction(store, mode), s = t.objectStore(store);
+      let out; const r = fn(s);
+      if (r) r.onsuccess = () => { out = r.result; };
+      t.oncomplete = () => res(out);
+      t.onerror = t.onabort = () => rej(t.error);
+    });
+  }
+  const get = (s, k) => tx(s, 'readonly', st => st.get(k));
+  const put = (s, k, v) => tx(s, 'readwrite', st => st.put(v, k));
+  const del = (s, k) => tx(s, 'readwrite', st => st.delete(k));
+  const all = s => tx(s, 'readonly', st => st.getAll());
+
+  async function derive(pass, salt) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: ITER, hash: 'SHA-256' },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function seal(bytes, k = key) {
+    if (!k) throw new Error('Coffre verrouillé');
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, bytes);
+    return { iv, ct };
+  }
+  async function open_(box, k = key) {
+    if (!k) throw new Error('Coffre verrouillé');
+    return crypto.subtle.decrypt({ name: 'AES-GCM', iv: box.iv }, k, box.ct);
+  }
+  const sealJSON = o => seal(enc.encode(JSON.stringify(o)));
+  const openJSON = async b => JSON.parse(dec.decode(await open_(b)));
+
+  return {
+    get unlocked() { return !!key; },
+    async exists() { return !!(await get('meta', 'vault')); },
+    async create(pass) {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const k = await derive(pass, salt);
+      const check = await seal(enc.encode('scancoffre-ok'), k);
+      await put('meta', 'vault', { salt, iter: ITER, check });
+      key = k;
+    },
+    async unlock(pass) {
+      const m = await get('meta', 'vault');
+      const k = await derive(pass, m.salt);
+      try {
+        const t = dec.decode(await open_(m.check, k));
+        if (t !== 'scancoffre-ok') return false;
+      } catch { return false; }
+      key = k; return true;
+    },
+    lock() { key = null; },
+    async listDocs() {
+      const rows = await all('docs');
+      const out = [];
+      for (const r of rows) out.push(await openJSON(r));
+      return out.sort((a, b) => b.updated - a.updated);
+    },
+    async saveDoc(doc) { doc.updated = Date.now(); await put('docs', doc.id, await sealJSON(doc)); },
+    async deleteDoc(doc) {
+      for (const p of doc.pages) await del('images', p.id);
+      await del('docs', doc.id);
+    },
+    async putImage(id, blob) { await put('images', id, await seal(await blob.arrayBuffer())); },
+    async getImage(id) {
+      const b = await get('images', id);
+      return new Blob([await open_(b)], { type: 'image/jpeg' });
+    },
+    deleteImage: id => del('images', id),
+  };
+})();
