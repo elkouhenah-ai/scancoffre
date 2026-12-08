@@ -112,7 +112,7 @@ const Vault = (() => {
     async restore(text, pass, progress) {
       const ub = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
       const lines = text.split('\n').filter(Boolean), h = JSON.parse(lines[0]);
-      if (h.app !== 'scancoffre') throw new Error('Ce fichier n\u2019est pas une sauvegarde ScanCoffre');
+      if (h.app !== 'scancoffre') throw new Error('Ce fichier n\u2019est pas une sauvegarde Feuillo');
       const base = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
       const k2 = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: ub(h.salt), iterations: h.iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
       try { await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ub(h.check.iv) }, k2, ub(h.check.ct)); }

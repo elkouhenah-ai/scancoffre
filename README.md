@@ -1,4 +1,4 @@
-# ScanCoffre
+# Feuillo
 
 Application web installable (PWA) pour scanner ses documents sur téléphone.
 
@@ -34,4 +34,4 @@ L'application doit être servie en **HTTPS** (exigence du navigateur pour le chi
 - `js/platform.js` : partage et enregistrement de fichiers.
 - `js/app.js` : écrans et logique.
 - `sw.js`, `manifest.webmanifest` : fonctionnement hors ligne et installation.
-- `vendor/` : jsPDF 4 et Tesseract.js 7 (OCR), avec les données de langue fra et eng, hébergés localement.
+- `vendor/` : jsPDF 4, Tesseract.js 7 (OCR, langues fra, eng, ara), jsQR, police Manrope, hébergés localement.

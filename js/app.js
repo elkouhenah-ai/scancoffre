@@ -370,7 +370,7 @@ async function buildPdf(doc) {
     pdf.addImage(await blobToDataURL(await exportImage(p)), 'JPEG', (W - w) / 2, (H - h) / 2, w, h, undefined, 'NONE');
     if (p.words && p.words.length) textLayer(pdf, p.words, k, (W - w) / 2, (H - h) / 2);
   }
-  pdf.setProperties({ title: doc.title, creator: 'ScanCoffre' });
+  pdf.setProperties({ title: doc.title, creator: 'Feuillo' });
   return new File([pdf.output('blob')], fileName(doc.title) + '.pdf', { type: 'application/pdf' });
 }
 async function jpegFiles(doc) {
@@ -528,10 +528,10 @@ async function backup() {
   busy(true, 'Préparation de la sauvegarde…'); await tick();
   try {
     const blob = await Vault.backup(), d = new Date();
-    const name = `ScanCoffre-sauvegarde-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.txt`;
+    const name = `Feuillo-sauvegarde-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.txt`;
     const f = new File([blob], name, { type: 'text/plain' });
     busy(false);
-    const r = await Platform.share([f], 'Sauvegarde ScanCoffre');
+    const r = await Platform.share([f], 'Sauvegarde Feuillo');
     if (r !== 'cancel') toast(`Sauvegarde de ${fmtSize(f.size)} prête. Elle reste chiffrée avec votre code.`, 5000);
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
 }

@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>ScanCoffre</title>
-<meta name="description" content="Scanner de documents : capture, recadrage, amélioration, reconnaissance de texte, export PDF/JPEG et coffre chiffré.">
-<meta name="theme-color" content="#0e4d45">
+<title>Feuillo</title>
+<meta name="description" content="Feuillo : scanner de documents : capture, recadrage, amélioration, reconnaissance de texte, export PDF/JPEG et coffre chiffré.">
+<meta name="theme-color" content="#101418">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -17,7 +17,7 @@
 <section id="lock" class="screen lock">
   <div class="lock-box">
     <img src="icons/icon.svg" alt="" class="logo">
-    <h1>ScanCoffre</h1>
+    <h1>Feuillo</h1>
     <p id="lockMsg">Vos documents sont chiffrés sur cet appareil.</p>
     <form id="lockForm" autocomplete="off">
       <input id="pass1" type="password" inputmode="text" placeholder="Code secret" required minlength="6" autocomplete="current-password">
@@ -33,7 +33,7 @@
 <!-- Bibliothèque -->
 <section id="library" class="screen" hidden>
   <header class="bar">
-    <h2>Mes documents</h2>
+    <h2>Documents</h2>
     <button class="icon-btn" id="libMenu" title="Plus d'options" aria-label="Plus d'options"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
     <button class="icon-btn" id="lockNow" title="Verrouiller" aria-label="Verrouiller">
       <svg viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V7a3 3 0 0 0-6 0z"/></svg>
@@ -45,7 +45,7 @@
   <p id="empty" class="empty" hidden>Aucun document. Touchez « Scanner » pour commencer.</p>
   <div class="fab-row">
     <label class="btn ghost">Importer<input type="file" accept="image/*" multiple hidden data-import></label>
-    <label class="btn primary big">Scanner<input type="file" accept="image/*" capture="environment" hidden data-import></label>
+    <label class="btn primary big"><span class="plus" aria-hidden="true">+</span>Scanner<input type="file" accept="image/*" capture="environment" hidden data-import></label>
   </div>
 </section>
 
