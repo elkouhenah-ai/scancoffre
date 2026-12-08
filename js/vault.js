@@ -79,7 +79,7 @@ const Vault = (() => {
     },
     async saveDoc(doc) { doc.updated = Date.now(); await put('docs', doc.id, await sealJSON(doc)); },
     async deleteDoc(doc) {
-      for (const p of doc.pages) await del('images', p.id);
+      for (const p of doc.pages) { await del('images', p.id); if (p.orig) await del('images', p.id + '_o'); }
       await del('docs', doc.id);
     },
     async putImage(id, blob) { await put('images', id, await seal(await blob.arrayBuffer())); },

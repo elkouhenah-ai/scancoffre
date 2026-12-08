@@ -191,31 +191,47 @@ const Imaging = (() => {
     if (hit && hit.key === key) return hit.data;
     const c = canvas(src.width, src.height), x = ctx2d(c); x.drawImage(src, 0, 0);
     const d = x.getImageData(0, 0, c.width, c.height).data, n = d.length;
-    if (mode !== 'orig') {
+    const lum = i => (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+    if (mode === 'invert') {
+      for (let i = 0; i < n; i += 4) for (let k = 0; k < 3; k++) d[i + k] = 255 - d[i + k];
+    } else if (mode === 'light') {
+      // Éclaircir : relève les tons sombres et moyens sans toucher aux couleurs.
+      const lut = new Uint8ClampedArray(256); for (let v = 0; v < 256; v++) lut[v] = 255 * Math.pow(v / 255, 0.7) + 6;
+      for (let i = 0; i < n; i += 4) for (let k = 0; k < 3; k++) d[i + k] = lut[d[i + k]];
+    } else if (mode !== 'orig') {
       const bg = background(src);
       for (let i = 0; i < n; i += 4) for (let k = 0; k < 3; k++) d[i + k] = Math.min(255, d[i + k] * 255 / Math.max(40, bg[i + k]));
-      const hist = new Uint32Array(256);
-      for (let i = 0; i < n; i += 4) hist[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8]++;
-      let acc = 0, bp = 0; const lim = n / 4 * 0.02; while (bp < 200 && (acc += hist[bp]) < lim) bp++;
-      const k = 255 / Math.max(30, 245 - bp);
-      for (let i = 0; i < n; i += 4) for (let c2 = 0; c2 < 3; c2++) d[i + c2] = (d[i + c2] - bp) * k;
-      if (mode === 'gray' || mode === 'bw') {
+      if (mode !== 'noshadow') {
+        const hist = new Uint32Array(256);
+        for (let i = 0; i < n; i += 4) hist[lum(i)]++;
+        let acc = 0, bp = 0; const lim = n / 4 * 0.02; while (bp < 200 && (acc += hist[bp]) < lim) bp++;
+        const k = 255 / Math.max(30, 245 - bp);
+        for (let i = 0; i < n; i += 4) for (let c2 = 0; c2 < 3; c2++) d[i + c2] = (d[i + c2] - bp) * k;
+      }
+      if (mode === 'nowm') {
+        // Sans filigrane : les marques pâles (tampons clairs, filigranes) passent au blanc, l'encre foncée reste.
+        for (let i = 0; i < n; i += 4) if (lum(i) > 165) d[i] = d[i + 1] = d[i + 2] = 255;
+      }
+      if (mode === 'gray' || mode === 'bw' || mode === 'eco') {
         const g = new Uint8ClampedArray(n / 4);
-        for (let i = 0, j = 0; i < n; i += 4, j++) g[j] = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
-        const t = mode === 'bw' ? Math.max(20, Math.min(otsu(g) + 10 + thr, 240)) : -1;
-        for (let i = 0, j = 0; i < n; i += 4, j++) { const v = t < 0 ? g[j] : (g[j] > t ? 255 : 0); d[i] = d[i + 1] = d[i + 2] = v; }
+        for (let i = 0, j = 0; i < n; i += 4, j++) g[j] = lum(i);
+        const t = mode === 'gray' ? -1 : Math.max(20, Math.min(otsu(g) + 10 + thr, 240));
+        const ink = mode === 'eco' ? 105 : 0; // Éco : encre grise, moins de toner à l'impression
+        for (let i = 0, j = 0; i < n; i += 4, j++) { const v = t < 0 ? g[j] : (g[j] > t ? 255 : ink); d[i] = d[i + 1] = d[i + 2] = v; }
       }
     }
     baseCache.set(src, { key, data: d });
     return d;
   }
   // o : bright, contr, blacks, whites, mids, sharp, sat (-100…100 ou 0…100), auto (bool), thr (seuil N&B)
+  const PRESET = { clarte: { auto: true, sharp: 70, blacks: 15, contr: 10 } };
   function apply(src, mode, o = {}) {
+    if (PRESET[mode]) { const p = PRESET[mode], m = { ...o }; for (const k in p) if (!m[k]) m[k] = p[k]; o = m; mode = 'magic'; }
     const W = src.width, H = src.height, b = base(src, mode, o.thr || 0);
     const out = canvas(W, H), oc = ctx2d(out), id = oc.createImageData(W, H), d = id.data, n = d.length;
     d.set(b);
     // Netteté (masque flou) : renforce les contours des lettres.
-    if (o.sharp > 0 && mode !== 'bw') {
+    if (o.sharp > 0 && mode !== 'bw' && mode !== 'eco') {
       const a = o.sharp / 40, src2 = new Uint8ClampedArray(b), row = W * 4;
       for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
         const i = y * row + x * 4;
@@ -240,7 +256,7 @@ const Imaging = (() => {
       t = Math.pow(t, gam) * 255;
       lut[v] = (t - 128) * f + 128 + br;
     }
-    const sat = 1 + (o.sat || 0) / 100, doSat = sat !== 1 && mode !== 'gray' && mode !== 'bw';
+    const sat = 1 + (o.sat || 0) / 100, doSat = sat !== 1 && !['gray', 'bw', 'eco'].includes(mode);
     for (let i = 0; i < n; i += 4) {
       let r = lut[d[i]], g = lut[d[i + 1]], bl = lut[d[i + 2]];
       if (doSat) { const l = r * 0.3 + g * 0.59 + bl * 0.11; r = l + (r - l) * sat; g = l + (g - l) * sat; bl = l + (bl - l) * sat; }
@@ -253,5 +269,7 @@ const Imaging = (() => {
   const toBlob = (c, q = 0.82) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
   const thumb = c => scaled(c, 200).toDataURL('image/jpeg', 0.7);
 
-  return { load, scaled, rotate, detect, order, warp, apply, toBlob, thumb, canvas };
+  const FILTERS = [['orig', 'Original'], ['light', 'Éclaircir'], ['magic', 'Amélioré'], ['clarte', '✦ Clarté+'], ['noshadow', 'Sans ombre'],
+    ['nowm', 'Sans filigrane'], ['gray', 'Gris'], ['bw', 'N&B'], ['eco', 'Éco'], ['invert', 'Inverser']];
+  return { load, scaled, rotate, detect, order, warp, apply, toBlob, thumb, canvas, FILTERS };
 })();

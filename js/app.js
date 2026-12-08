@@ -191,15 +191,22 @@ $('cropRot').onclick = () => {
   S.quad = Imaging.order(S.quad.map(([x, y]) => [h - y, x])); drawCrop();
 };
 $('cropCancel').onclick = () => {
+  if (S.recrop) { S.recrop = false; S.src = null; show('edit'); return; }
   S.src = null;
   if (S.idcard && S.idcard.parts.length) { $('idSkip').click(); return; }
   S.idcard = null; nextFile();
 };
 $('cropOk').onclick = async () => {
+  if (S.recrop) {
+    busy(true, 'Redressement…'); await tick();
+    snapshot(); editSet(Imaging.warp(S.src, S.quad)); S.src = null; S.recrop = false;
+    E.dirty = E.geom = true; E.filterSrc = null; busy(false); show('edit'); return;
+  }
   busy(true, 'Redressement…'); await tick();
   S.warped = Imaging.warp(S.src, S.quad);
   S.preview = Imaging.scaled(S.warped, 1000);
-  busy(false); $('adjust').dataset.mode = S.mode; show('adjust'); renderAdjust();
+  busy(false); $('adjust').dataset.mode = S.mode; show('adjust');
+  filterStrip($('filters'), S.preview, S.mode, pickAdjustFilter); renderAdjust();
 };
 
 // ---------- retouche ----------
@@ -211,12 +218,19 @@ function renderAdjust() {
     cv.width = out.width; cv.height = out.height; cv.getContext('2d').drawImage(out, 0, 0);
   });
 }
-$('filters').onclick = e => {
-  const b = e.target.closest('button'); if (!b) return;
-  S.mode = b.dataset.f; $('adjust').dataset.mode = S.mode;
-  for (const x of $('filters').children) x.classList.toggle('on', x === b);
-  renderAdjust();
-};
+// Bande de filtres en vignettes, réutilisée par l'écran « Améliorer » et par l'éditeur.
+function filterStrip(el, src, current, pick) {
+  el.innerHTML = Imaging.FILTERS.map(([k, l]) => `<button role="radio" data-f="${k}" aria-checked="${k === current}"><canvas width="76" height="84"></canvas><span>${esc(l)}</span></button>`).join('');
+  const small = Imaging.scaled(src, 160);
+  el.querySelectorAll('button').forEach(b => {
+    const out = Imaging.apply(small, b.dataset.f), c = b.querySelector('canvas'), x = c.getContext('2d');
+    const k = Math.max(c.width / out.width, c.height / out.height);
+    x.drawImage(out, (c.width - out.width * k) / 2, 0, out.width * k, out.height * k);
+    b.onclick = () => { el.querySelectorAll('button').forEach(o => o.setAttribute('aria-checked', o === b)); pick(b.dataset.f); };
+  });
+  const on = el.querySelector('[aria-checked=true]'); if (on) on.scrollIntoView({ inline: 'center', block: 'nearest' });
+}
+function pickAdjustFilter(f) { S.mode = f; $('adjust').dataset.mode = f; renderAdjust(); }
 const sliders = [...document.querySelectorAll('#sliders input')];
 function tuneOpts() {
   const o = { auto: $('tAuto').getAttribute('aria-pressed') === 'true' };
@@ -226,38 +240,35 @@ function tuneOpts() {
 for (const r of sliders) r.oninput = renderAdjust;
 $('tAuto').onclick = () => { const b = $('tAuto'); b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'); renderAdjust(); };
 $('tMore').onclick = () => { const on = $('sliders').classList.toggle('more'); $('tMore').setAttribute('aria-expanded', on); $('tMore').textContent = on ? 'Moins' : 'Plus de réglages'; };
-// Clarté+ : réglage en un geste pour un texte noir et net (photos floues ou pâles).
-$('tAI').onclick = () => {
-  const on = $('tAI').getAttribute('aria-pressed') !== 'true';
-  const v = on ? { contr: 10, blacks: 15, sharp: 70 } : {};
-  for (const r of sliders) if (r.dataset.o in { contr: 1, blacks: 1, sharp: 1 }) r.value = v[r.dataset.o] || 0;
-  $('tAuto').setAttribute('aria-pressed', on); $('tAI').setAttribute('aria-pressed', on);
-  if (on && S.mode === 'orig') $('filters').querySelector('[data-f=magic]').click(); else renderAdjust();
-};
-$('tReset').onclick = () => { for (const r of sliders) r.value = 0; $('tAuto').setAttribute('aria-pressed', 'false'); $('tAI').setAttribute('aria-pressed', 'false'); renderAdjust(); };
+$('tReset').onclick = () => { for (const r of sliders) r.value = 0; $('tAuto').setAttribute('aria-pressed', 'false'); renderAdjust(); };
 $('adjBack').onclick = () => { show('crop'); drawCrop(); };
 $('adjOk').onclick = async () => {
   busy(true, 'Enregistrement chiffré…'); await tick();
   try {
-    let out = Imaging.apply(S.warped, S.mode, tuneOpts());
+    let out = Imaging.apply(S.warped, S.mode, tuneOpts()); const orig = S.warped;
     S.src = S.warped = S.preview = null;
     if (S.idcard) {
       S.idcard.parts.push(out);
       if (S.idcard.parts.length < 2) { busy(false); if (S.queue.length) nextFile(); else $('idNext').showModal(); return; }
       out = composeId(S.idcard.parts); S.idcard = null;
+      return addPageCanvas(out);
     }
-    await addPageCanvas(out);
+    await addPageCanvas(out, orig);
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
 };
-async function storePage(out) {
-  const blob = await Imaging.toBlob(out), id = uid();
-  await Vault.putImage(id, blob);
-  S.doc.pages.push({ id, w: out.width, h: out.height, ocr: '' });
-  if (S.doc.pages.length === 1) S.doc.thumb = Imaging.thumb(out);
+async function storePage(out, orig) {
+  const blob = await Imaging.toBlob(out);
+  let p;
+  if (S.retake) { p = S.retake; S.retake = null; Object.assign(p, { w: out.width, h: out.height, ocr: '', words: null }); }
+  else { p = { id: uid(), w: out.width, h: out.height, ocr: '' }; S.doc.pages.push(p); }
+  await Vault.putImage(p.id, blob);
+  if (orig) { await Vault.putImage(p.id + '_o', await Imaging.toBlob(Imaging.scaled(orig, 2000), 0.72)); p.orig = true; p.annotated = false; }
+  else if (p.orig) { await Vault.deleteImage(p.id + '_o'); p.orig = false; }
+  if (S.doc.pages[0] === p) S.doc.thumb = Imaging.thumb(out);
 }
-async function addPageCanvas(out) {
+async function addPageCanvas(out, orig) {
   busy(true, 'Enregistrement chiffré…');
-  await storePage(out); await saveDoc(S.doc);
+  await storePage(out, orig); await saveDoc(S.doc);
   busy(false); toast(`Page ${S.doc.pages.length} ajoutée`); nextFile();
 }
 // Valide la page affichée et toutes les suivantes du lot, avec les bords détectés et le filtre choisi.
@@ -270,7 +281,7 @@ $('cropAll').onclick = async () => {
       $('busyTxt').textContent = `Page ${i + 1} sur ${total}…`; await tick();
       let src = items[i].src, quad = items[i].quad;
       if (!src) { src = await Imaging.load(items[i]); quad = Imaging.detect(src) || insetQuad(src, 0); }
-      await storePage(Imaging.apply(Imaging.warp(src, quad), S.mode, o));
+      const w = Imaging.warp(src, quad); await storePage(Imaging.apply(w, S.mode, o), w);
     }
     S.src = null; await saveDoc(S.doc); busy(false); toast(`${total} pages ajoutées`); nextFile();
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
@@ -293,8 +304,11 @@ async function openDoc(doc) {
   $('docTitle').value = doc.title; renderCatSelect();
   const txt = doc.pages.map((p, i) => p.ocr ? `— Page ${i + 1} —\n${p.ocr}` : '').filter(Boolean).join('\n\n');
   $('ocrText').textContent = txt; $('ocrBox').hidden = !txt;
-  $('pages').innerHTML = doc.pages.map((p, i) => `<div class="page"><img alt="Page ${i + 1}"><span class="n">${i + 1}</span>
-    <button class="x" data-i="${i}" aria-label="Supprimer la page ${i + 1}">×</button></div>`).join('');
+  const ro = !!S.reorder, n = doc.pages.length;
+  $('reorderBar').hidden = !ro;
+  $('pages').innerHTML = doc.pages.map((p, i) => `<div class="page"><img alt="Page ${i + 1}"><span class="n">${i + 1}</span>` + (ro
+    ? (i > 0 ? `<button class="up" data-i="${i}" aria-label="Déplacer la page ${i + 1} avant">←</button>` : '') + (i < n - 1 ? `<button class="dn" data-i="${i}" aria-label="Déplacer la page ${i + 1} après">→</button>` : '')
+    : `<button class="x" data-i="${i}" aria-label="Supprimer la page ${i + 1}">×</button>`) + `</div>`).join('');
   const imgs = $('pages').querySelectorAll('img');
   for (let i = 0; i < doc.pages.length; i++) {
     try { const u = URL.createObjectURL(await Vault.getImage(doc.pages[i].id)); S.urls.push(u); if (imgs[i]) imgs[i].src = u; } catch { /* page illisible */ }
@@ -302,10 +316,17 @@ async function openDoc(doc) {
 }
 $('pages').onclick = async e => {
   const b = e.target.closest('.x');
-  if (!b) { const pg = e.target.closest('.page'); if (pg) pageMenu([...$('pages').children].indexOf(pg)); return; }
+  const mv = e.target.closest('.up,.dn');
+  if (mv) {
+    const i = +mv.dataset.i, j = mv.classList.contains('up') ? i - 1 : i + 1, P = S.doc.pages;
+    [P[i], P[j]] = [P[j], P[i]];
+    if (i === 0 || j === 0) await refreshThumb(S.doc);
+    await saveDoc(S.doc); return openDoc(S.doc);
+  }
+  if (!b) { if (S.reorder) return; const pg = e.target.closest('.page'); if (pg) openEditor([...$('pages').children].indexOf(pg)); return; }
   const i = +b.dataset.i;
   if (!(await dialog(`Supprimer la page ${i + 1} ?`, { ok: 'Supprimer', danger: true }))) return;
-  const [p] = S.doc.pages.splice(i, 1); await Vault.deleteImage(p.id);
+  const [p] = S.doc.pages.splice(i, 1); await Vault.deleteImage(p.id); if (p.orig) await Vault.deleteImage(p.id + '_o');
   if (!S.doc.pages.length) { await Vault.deleteDoc(S.doc); S.docs = S.docs.filter(d => d !== S.doc); goLibrary(); return; }
   if (i === 0) S.doc.thumb = Imaging.thumb(await blobToCanvas(await Vault.getImage(S.doc.pages[0].id)));
   await saveDoc(S.doc); openDoc(S.doc);
@@ -323,7 +344,7 @@ $('docCat').onchange = async () => {
   }
   S.doc.cat = c; await saveDoc(S.doc); renderCatSelect(); toast(`Classé dans « ${c} »`);
 };
-function goLibrary() { freeUrls(); S.doc = null; renderLibrary(); show('library'); }
+function goLibrary() { freeUrls(); S.doc = null; S.reorder = false; renderLibrary(); show('library'); }
 $('docBack').onclick = goLibrary;
 async function deleteDocAsk() {
   if (!(await dialog(`Supprimer définitivement « ${S.doc.title} » ?`, { ok: 'Supprimer', danger: true }))) return;
@@ -380,10 +401,21 @@ const QUALITY = {
 };
 const qPref = () => { try { return localStorage.getItem('exportQ') || 'compact'; } catch { return 'compact'; } };
 async function exportImage(p) {
-  const blob = await Vault.getImage(p.id), Q = QUALITY[$('expQ').value] || QUALITY.compact;
-  if (!Q.max) return blob;
-  const c = Imaging.scaled(await Imaging.load(blob), Q.max), out = await Imaging.toBlob(c, Q.q);
-  return out.size < blob.size ? out : blob;
+  const blob = await Vault.getImage(p.id), Q = QUALITY[$('expQ').value] || QUALITY.compact, wm = S.doc && S.doc.watermark;
+  if (!Q.max && !wm) return blob;
+  let c = await Imaging.load(blob); if (Q.max) c = Imaging.scaled(c, Q.max);
+  if (wm) drawWatermark(c, wm);
+  const out = await Imaging.toBlob(c, Q.q || 0.88);
+  return out.size < blob.size || wm ? out : blob;
+}
+// Filigrane répété en diagonale, ajouté seulement aux fichiers partagés : les pages du coffre restent intactes.
+function drawWatermark(c, text) {
+  const x = c.getContext('2d'), fs = Math.round(c.width / 16);
+  x.save(); x.globalAlpha = 0.16; x.fillStyle = '#d42b1e'; x.font = `800 ${fs}px Manrope, sans-serif`; x.textAlign = 'center';
+  x.translate(c.width / 2, c.height / 2); x.rotate(-Math.PI / 6);
+  const step = fs * 3.2, span = Math.hypot(c.width, c.height);
+  for (let y = -span / 2; y < span / 2; y += step) x.fillText(text, (Math.round(y / step) % 2) * fs * 2, y);
+  x.restore();
 }
 async function buildPdf(doc) {
   const { jsPDF } = window.jspdf; let pdf = null;
@@ -451,7 +483,10 @@ async function pageMenu(i) {
   if (n > 1) items.push({ label: 'Extraire dans un nouveau document', value: 'split' });
   items.push({ label: 'Supprimer la page', value: 'del', danger: true });
   const a = await sheet(`Page ${i + 1}`, items);
-  if (!a) return;
+  if (a) pageMenuAction(i, a);
+}
+async function pageMenuAction(i, a) {
+  const doc = S.doc, p = doc.pages[i];
   if (a === 'del') return $('pages').children[i].querySelector('.x').click();
   if (a === 'sign') return startSign(p);
   busy(true);
@@ -460,6 +495,7 @@ async function pageMenu(i) {
       const c = Imaging.rotate(await Imaging.load(await Vault.getImage(p.id)));
       await Vault.putImage(p.id, await Imaging.toBlob(c, 0.9));
       p.w = c.width; p.h = c.height; p.words = null;
+      if (p.orig) { await Vault.deleteImage(p.id + '_o'); p.orig = false; }
     } else if (a === 'left' || a === 'right') {
       const j = a === 'left' ? i - 1 : i + 1;
       [doc.pages[i], doc.pages[j]] = [doc.pages[j], doc.pages[i]];
@@ -587,8 +623,8 @@ function updateShots() {
   if (n) { th.dataset.url = URL.createObjectURL(Cam.shots[n - 1]); th.style.backgroundImage = `url("${th.dataset.url}")`; }
   else { th.style.backgroundImage = ''; delete th.dataset.url; }
 }
-async function openCamera(mode = 'scan') {
-  Cam.append = !$('doc').hidden; Cam.back = Cam.append ? 'doc' : 'library';
+async function openCamera(mode = 'scan', append) {
+  Cam.append = append ?? !$('doc').hidden; Cam.back = Cam.append ? 'doc' : 'library';
   if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { (mode === 'qr' ? $('qrIn') : $('nativeCam')).click(); return; }
   setCamMode(mode); show('camera');
   try { await startStream(); }
@@ -597,7 +633,7 @@ async function openCamera(mode = 'scan') {
     toast('Accès à la caméra refusé : autorisez-le dans les réglages du navigateur, ou utilisez « Importer ».', 6000);
   }
 }
-function closeCamera() { stopCamera(); Cam.shots = []; updateShots(); if (Cam.back === 'doc' && S.doc) show('doc'); else { renderLibrary(); show('library'); } }
+function closeCamera() { stopCamera(); Cam.shots = []; updateShots(); S.retake = null; if (Cam.back === 'doc' && S.doc) show('doc'); else { renderLibrary(); show('library'); } }
 // Détection en continu : contour du document, ou lecture du QR code.
 const camSmall = Imaging.canvas(1, 1);
 async function camLoop() {
@@ -835,6 +871,198 @@ $('placeOk').onclick = async () => {
 
 $('expQ').onchange = () => { try { localStorage.setItem('exportQ', $('expQ').value); } catch {} };
 
+// ---------- éditeur de page ----------
+const E = { i: 0, page: null, tool: null, color: '#101418', undo: null, dirty: false, geom: false, filterSrc: null, filter: null, text: null, textPos: { x: 0.5, y: 0.5 } };
+const ecv = $('editCanvas'), ectx = ecv.getContext('2d', { willReadFrequently: true });
+function editSet(c) { ecv.width = c.width; ecv.height = c.height; ectx.drawImage(c, 0, 0); }
+function editCopy() { const c = Imaging.canvas(ecv.width, ecv.height); c.getContext('2d').drawImage(ecv, 0, 0); return c; }
+async function openEditor(i, tab = 'img') {
+  busy(true, 'Ouverture…'); await tick();
+  try {
+    E.i = i; E.page = S.doc.pages[i]; E.dirty = E.geom = false; E.all = false; $('editAll').checked = false; E.undo = null; E.filterSrc = null; E.filter = null;
+    editSet(await Imaging.load(await Vault.getImage(E.page.id)));
+    $('editTitle').textContent = `Page ${i + 1} sur ${S.doc.pages.length}`;
+    busy(false); show('edit'); editTab(tab); editTool(null);
+  } catch (x) { busy(false); toast('Erreur : ' + x.message); }
+}
+function editTab(tab) {
+  document.querySelectorAll('.edit-tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === tab));
+  $('editTools').querySelectorAll('button').forEach(b => { b.hidden = b.dataset.tab !== tab; });
+}
+document.querySelector('.edit-tabs').onclick = e => { const b = e.target.closest('button'); if (b) editTab(b.dataset.tab); };
+function editNote(t) { $('editNote').textContent = t || ''; }
+function editTool(t) {
+  E.tool = t;
+  $('editTools').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+  const draw = ['erase', 'brush', 'mark', 'mosaic', 'text'].includes(t);
+  $('editOpts').hidden = !draw; $('editColors').hidden = !['brush', 'text'].includes(t);
+  $('editFilters').hidden = $('editAllWrap').hidden = t !== 'filter';
+  $('editTextOk').hidden = t !== 'text'; $('editText').hidden = t !== 'text'; $('editRect').hidden = true;
+  $('editSize').value = { erase: 30, brush: 8, mark: 28, mosaic: 30, text: 24 }[t] || 12;
+  editNote({ erase: 'Frottez pour effacer : la couleur du papier recouvre la zone.', brush: 'Dessinez avec le doigt.', mark: 'Passez sur le texte à surligner.',
+    mosaic: 'Tracez un rectangle sur la zone à masquer.', text: 'Faites glisser le texte, puis touchez « Poser le texte ».', filter: 'Choisissez un filtre.' }[t]);
+}
+$('editColors').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return; E.color = b.dataset.c;
+  $('editColors').querySelectorAll('button').forEach(o => o.setAttribute('aria-checked', o === b));
+  if (E.tool === 'text') layoutText();
+};
+$('editColors').querySelector('button').setAttribute('aria-checked', 'true');
+$('editSize').oninput = () => { if (E.tool === 'text') layoutText(); };
+function snapshot() { E.undo = ectx.getImageData(0, 0, ecv.width, ecv.height); $('editUndo').disabled = false; }
+$('editUndo').onclick = () => {
+  if (!E.undo) return;
+  if (E.undo.width !== ecv.width || E.undo.height !== ecv.height) { ecv.width = E.undo.width; ecv.height = E.undo.height; }
+  ectx.putImageData(E.undo, 0, 0); E.undo = null; $('editUndo').disabled = true;
+};
+const unit = () => Math.max(ecv.width, ecv.height) / 1000; // taille relative à la page
+function epos(e) { const r = ecv.getBoundingClientRect(); return [(e.clientX - r.left) * ecv.width / r.width, (e.clientY - r.top) * ecv.height / r.height]; }
+// Couleur du papier autour d'un point : la plus claire du voisinage.
+function paperColor([x, y]) {
+  const R = Math.round(20 * unit()), x0 = Math.max(0, Math.round(x - R)), y0 = Math.max(0, Math.round(y - R));
+  const w = Math.min(ecv.width - x0, 2 * R), h = Math.min(ecv.height - y0, 2 * R); if (w < 1 || h < 1) return '#fff';
+  const d = ectx.getImageData(x0, y0, w, h).data; let best = 0, bi = 0;
+  for (let i = 0; i < d.length; i += 4) { const l = d[i] + d[i + 1] + d[i + 2]; if (l > best) { best = l; bi = i; } }
+  return `rgb(${d[bi]},${d[bi + 1]},${d[bi + 2]})`;
+}
+{
+  let last = null, start = null;
+  ecv.addEventListener('pointerdown', e => {
+    if (!['erase', 'brush', 'mark', 'mosaic'].includes(E.tool)) return;
+    ecv.setPointerCapture(e.pointerId); e.preventDefault(); snapshot();
+    last = start = epos(e); E.dirty = true; E.page.annotated = true;
+    if (E.tool === 'erase') E.strokeColor = paperColor(last);
+  });
+  ecv.addEventListener('pointermove', e => {
+    if (!last) return; const p = epos(e), sz = +$('editSize').value * unit();
+    if (E.tool === 'mosaic') {
+      const r = ecv.getBoundingClientRect(), sr = $('editStage').getBoundingClientRect(), k = r.width / ecv.width, el = $('editRect');
+      el.hidden = false;
+      Object.assign(el.style, { left: (r.left - sr.left + Math.min(start[0], p[0]) * k) + 'px', top: (r.top - sr.top + Math.min(start[1], p[1]) * k) + 'px',
+        width: Math.abs(p[0] - start[0]) * k + 'px', height: Math.abs(p[1] - start[1]) * k + 'px' });
+      last = p; return;
+    }
+    ectx.save(); ectx.lineCap = ectx.lineJoin = 'round';
+    if (E.tool === 'mark') { ectx.globalCompositeOperation = 'multiply'; ectx.globalAlpha = 0.35; ectx.strokeStyle = '#ffd400'; ectx.lineCap = 'butt'; ectx.lineWidth = sz; }
+    else { ectx.strokeStyle = E.tool === 'erase' ? E.strokeColor : E.color; ectx.lineWidth = E.tool === 'erase' ? sz * 1.5 : sz / 2; }
+    ectx.beginPath(); ectx.moveTo(...last); ectx.lineTo(...p); ectx.stroke(); ectx.restore();
+    last = p;
+  });
+  const up = () => {
+    if (last && E.tool === 'mosaic') {
+      $('editRect').hidden = true;
+      const x0 = Math.round(Math.min(start[0], last[0])), y0 = Math.round(Math.min(start[1], last[1]));
+      const w = Math.round(Math.abs(last[0] - start[0])), h = Math.round(Math.abs(last[1] - start[1]));
+      if (w > 4 && h > 4) pixelate(x0, y0, w, h, Math.max(6, Math.round(+$('editSize').value * unit() / 2)));
+    }
+    last = start = null;
+  };
+  ecv.addEventListener('pointerup', up); ecv.addEventListener('pointercancel', up);
+}
+function pixelate(x0, y0, w, h, b) {
+  const id = ectx.getImageData(x0, y0, w, h), d = id.data;
+  for (let by = 0; by < h; by += b) for (let bx = 0; bx < w; bx += b) {
+    let r = 0, g = 0, bl = 0, n = 0;
+    for (let y = by; y < Math.min(h, by + b); y++) for (let x = bx; x < Math.min(w, bx + b); x++) { const i = (y * w + x) * 4; r += d[i]; g += d[i + 1]; bl += d[i + 2]; n++; }
+    r /= n; g /= n; bl /= n;
+    for (let y = by; y < Math.min(h, by + b); y++) for (let x = bx; x < Math.min(w, bx + b); x++) { const i = (y * w + x) * 4; d[i] = r; d[i + 1] = g; d[i + 2] = bl; }
+  }
+  ectx.putImageData(id, x0, y0);
+}
+// Texte libre
+function layoutText() {
+  const el = $('editText'), r = ecv.getBoundingClientRect(), sr = $('editStage').getBoundingClientRect(), k = r.width / ecv.width;
+  el.textContent = E.text || '';
+  el.style.color = E.color; el.style.fontSize = (+$('editSize').value * unit() * 2 * k) + 'px';
+  el.style.left = (r.left - sr.left + E.textPos.x * r.width - el.offsetWidth / 2) + 'px';
+  el.style.top = (r.top - sr.top + E.textPos.y * r.height - el.offsetHeight / 2) + 'px';
+}
+{
+  const el = $('editText'); let drag = false;
+  el.addEventListener('pointerdown', e => { drag = true; el.setPointerCapture(e.pointerId); e.preventDefault(); });
+  el.addEventListener('pointermove', e => {
+    if (!drag) return; const r = ecv.getBoundingClientRect();
+    E.textPos = { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
+    layoutText();
+  });
+  el.addEventListener('pointerup', () => { drag = false; });
+}
+$('editTextOk').onclick = () => {
+  if (!E.text) return;
+  snapshot(); const fs = +$('editSize').value * unit() * 2;
+  ectx.save(); ectx.fillStyle = E.color; ectx.font = `800 ${fs}px Manrope, sans-serif`; ectx.textAlign = 'center'; ectx.textBaseline = 'middle';
+  ectx.fillText(E.text, E.textPos.x * ecv.width, E.textPos.y * ecv.height); ectx.restore();
+  E.dirty = true; E.page.annotated = true; E.text = null; editTool(null); toast('Texte posé');
+};
+// Filtres sur une page enregistrée : depuis l'image non filtrée si elle existe et que la page n'a pas d'annotation.
+async function filterSource(p) {
+  if (p.orig && !p.annotated) { try { return await Imaging.load(await Vault.getImage(p.id + '_o')); } catch { /* repli */ } }
+  return Imaging.load(await Vault.getImage(p.id));
+}
+$('editTools').onclick = async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const t = b.dataset.t, p = E.page;
+  if (t === 'rot') { snapshot(); editSet(Imaging.rotate(editCopy())); E.dirty = E.geom = true; return; }
+  if (t === 'crop') {
+    S.recrop = true; S.src = editCopy(); S.quad = Imaging.detect(S.src) || insetQuad(S.src, 0);
+    $('cropNote').textContent = 'Ajustez les coins, puis « Suivant ».'; show('crop'); drawCrop(); return;
+  }
+  if (t === 'filter') {
+    editTool('filter');
+    if (!E.filterSrc) { busy(true); E.filterSrc = E.geom || (E.dirty && !p.orig) ? editCopy() : await filterSource(p); busy(false); }
+    if (p.annotated && p.orig) editNote('Page annotée : le filtre s’applique par-dessus les annotations.');
+    filterStrip($('editFilters'), E.filterSrc, E.filter, f => {
+      E.filter = f; snapshot(); editSet(Imaging.apply(E.filterSrc, f)); E.dirty = true;
+    });
+    return;
+  }
+  if (t === 'retake') {
+    if (!(await dialog('Reprendre cette page avec l’appareil photo ? La page actuelle sera remplacée.', { ok: 'Reprendre' }))) return;
+    S.retake = p; await openCamera('scan', true); setLot(false); return;
+  }
+  if (t === 'sign') { if (E.dirty) await editSave(false); return startSign(p); }
+  if (t === 'text') {
+    const txt = await dialog('Texte à ajouter sur la page', { ok: 'Ajouter', input: '' }); if (!txt) return;
+    editTool('text'); E.text = txt; E.textPos = { x: 0.5, y: 0.3 }; requestAnimationFrame(layoutText); return;
+  }
+  if (t === 'reorder') { if (E.dirty) await editSave(false); S.reorder = true; return openDoc(S.doc); }
+  if (t === 'wm') {
+    const w = await dialog('Texte du filigrane ajouté aux fichiers partagés (vide pour l’enlever). Vos pages enregistrées ne changent pas.', { ok: 'Valider', input: S.doc.watermark || '' });
+    if (w === null) return; S.doc.watermark = w.slice(0, 40); await saveDoc(S.doc); toast(w ? `Filigrane « ${w} » ajouté aux partages` : 'Filigrane retiré'); return;
+  }
+  if (t === 'split' || t === 'del') {
+    if (t === 'split' && S.doc.pages.length < 2) return toast('Le document n’a qu’une page');
+    show('doc'); await openDoc(S.doc);
+    const bx = $('pages').children[E.i];
+    if (t === 'del') return bx && bx.querySelector('.x').click();
+    return pageMenuAction(E.i, 'split');
+  }
+  editTool(E.tool === t ? null : t);
+};
+async function editSave(back = true) {
+  busy(true, 'Enregistrement chiffré…'); await tick();
+  try {
+    const p = E.page;
+    if (E.all && E.filter) {
+      for (const q of S.doc.pages) if (q !== p) {
+        $('busyTxt').textContent = `Filtre sur la page ${S.doc.pages.indexOf(q) + 1}…`; await tick();
+        await Vault.putImage(q.id, await Imaging.toBlob(Imaging.apply(await filterSource(q), E.filter)));
+      }
+    }
+    await Vault.putImage(p.id, await Imaging.toBlob(ecv, 0.85));
+    if (E.geom) { p.w = ecv.width; p.h = ecv.height; p.words = null; if (p.orig) { await Vault.deleteImage(p.id + '_o'); p.orig = false; } }
+    await refreshThumb(S.doc); await saveDoc(S.doc);
+    E.dirty = E.geom = false; busy(false);
+    if (back) { toast('Page enregistrée'); openDoc(S.doc); }
+  } catch (x) { busy(false); toast('Erreur : ' + x.message); }
+}
+$('editAll').onchange = () => { E.all = $('editAll').checked; };
+$('editSave').onclick = () => (E.dirty || (E.all && E.filter) ? editSave() : openDoc(S.doc));
+$('editCancel').onclick = async () => {
+  if (E.dirty && !(await dialog('Abandonner les modifications de cette page ?', { ok: 'Abandonner', danger: true }))) return;
+  openDoc(S.doc);
+};
+$('reorderDone').onclick = () => { S.reorder = false; openDoc(S.doc); };
 // ---------- démarrage ----------
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !Platform.native) {
   navigator.serviceWorker.register('sw.js').catch(() => {});

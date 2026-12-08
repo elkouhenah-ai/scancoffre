@@ -78,15 +78,9 @@
     <button class="btn text strong" id="adjOk">Ajouter</button>
   </header>
   <div class="stage"><canvas id="adjCanvas"></canvas></div>
-  <div class="filters" id="filters">
-    <button data-f="orig">Original</button>
-    <button data-f="magic" class="on">Amélioré</button>
-    <button data-f="gray">Gris</button>
-    <button data-f="bw">N&amp;B</button>
-  </div>
+  <div class="fstrip" id="filters" role="radiogroup" aria-label="Filtres"></div>
   <div class="tune">
     <div class="tune-top">
-      <button class="chip-btn ai" id="tAI" aria-pressed="false">✦ Clarté+</button>
       <button class="chip-btn" id="tAuto" aria-pressed="false">Contraste auto</button>
       <button class="chip-btn" id="tMore" aria-expanded="false">Plus de réglages</button>
       <button class="chip-btn" id="tReset">Réinitialiser</button>
@@ -111,6 +105,7 @@
     <input id="docTitle" class="title-input" aria-label="Titre du document">
     <button class="icon-btn" id="docMenu" title="Plus d'options" aria-label="Plus d'options"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
   </header>
+  <div class="reorder-bar" id="reorderBar" hidden><span>Déplacez les pages avec les flèches</span><button class="btn primary" id="reorderDone">Terminé</button></div>
   <div class="pages" id="pages"></div>
   <div class="meta-row">
     <label for="docCat">Catégorie</label>
@@ -180,6 +175,44 @@
       Terminé
     </button>
   </div>
+</section>
+
+<!-- Éditeur de page -->
+<section id="edit" class="screen dark" hidden>
+  <header class="bar">
+    <button class="btn text" id="editCancel">Annuler</button>
+    <h2 id="editTitle">Page</h2>
+    <button class="btn text strong" id="editSave">Enregistrer</button>
+  </header>
+  <div class="stage" id="editStage">
+    <canvas id="editCanvas"></canvas>
+    <div id="editRect" hidden></div>
+    <div id="editText" hidden></div>
+  </div>
+  <div class="edit-panel" id="editPanel">
+    <div class="fstrip" id="editFilters" hidden></div>
+    <label class="all-pages" id="editAllWrap" hidden><input type="checkbox" id="editAll"> Appliquer à toutes les pages</label>
+    <div class="edit-opts" id="editOpts" hidden>
+      <div class="swatches" id="editColors" role="radiogroup" aria-label="Couleur">
+        <button data-c="#101418" aria-label="Noir" style="background:#101418"></button>
+        <button data-c="#1f4fd8" aria-label="Bleu" style="background:#1f4fd8"></button>
+        <button data-c="#d42b1e" aria-label="Rouge" style="background:#d42b1e"></button>
+        <button data-c="#0d9b77" aria-label="Vert" style="background:#0d9b77"></button>
+        <button data-c="#ffd400" aria-label="Jaune" style="background:#ffd400"></button>
+        <button data-c="#ffffff" aria-label="Blanc" style="background:#ffffff"></button>
+      </div>
+      <label class="size">Taille <input type="range" id="editSize" min="2" max="60" value="12"></label>
+      <button class="chip-btn" id="editUndo" disabled>Annuler le geste</button>
+      <button class="chip-btn" id="editTextOk" hidden>Poser le texte</button>
+    </div>
+    <p class="note" id="editNote"></p>
+  </div>
+  <div class="edit-tabs" role="tablist">
+    <button role="tab" data-tab="img" aria-selected="true">Image</button>
+    <button role="tab" data-tab="ann" aria-selected="false">Annoter</button>
+    <button role="tab" data-tab="pg" aria-selected="false">Pages</button>
+  </div>
+  <div class="edit-tools" id="editTools"><button data-t="crop" data-tab="img"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v4H2v2h4v10h10v4h2v-4h4v-2H8V2zm4 6h6v6h2V6h-8z"/></svg><span>Rogner</span></button><button data-t="rot" data-tab="img"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4V1L8 5l4 4V6a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/></svg><span>Pivoter</span></button><button data-t="filter" data-tab="img"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a5 5 0 0 0-4.6 7A5 5 0 1 0 12 18.6 5 5 0 1 0 16.6 10 5 5 0 0 0 12 3zm0 2a3 3 0 1 1 0 6 3 3 0 0 1 0-6zm-4 7.2a5 5 0 0 0 2.7 1.7 5 5 0 0 0-.2 3.4A3 3 0 1 1 8 12.2zm8 0a3 3 0 1 1-2.5 5.1 5 5 0 0 0-.2-3.4 5 5 0 0 0 2.7-1.7z"/></svg><span>Filtrer</span></button><button data-t="erase" data-tab="img"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.1 3.3 21 9.2a1.5 1.5 0 0 1 0 2.1L12.3 20H20v2H8.6l-5.4-5.4a1.5 1.5 0 0 1 0-2.1L13 3.3a1.5 1.5 0 0 1 2.1 0zM9.3 20h.2l3-3-5-5-3.2 3.2z"/></svg><span>Gomme</span></button><button data-t="retake" data-tab="img"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3 7.2 5H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.2L15 3zm3 5a5 5 0 0 1 4.6 3H18l-2.5 3-2.5-3h1.4A3 3 0 0 0 9 12.5H7A5 5 0 0 1 12 8zm-5 4.5L9.5 15.5H8.6A3 3 0 0 0 15 14.5h2A5 5 0 0 1 7.4 15.5H6z"/></svg><span>Reprendre</span></button><button data-t="sign" data-tab="ann"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.5 14.5 6l3.5 3.5L6.5 21H3zM16 4.5l1.5-1.5 3.5 3.5-1.5 1.5zM3 22h18v1.5H3z"/></svg><span>Signature</span></button><button data-t="text" data-tab="ann"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v4h-2V6h-4v12h2v2H9v-2h2V6H7v2H5z"/></svg><span>Texte</span></button><button data-t="brush" data-tab="ann"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.7 4.6 19.4 3.3a1 1 0 0 0-1.4 0L9 12.3l2.7 2.7 9-9a1 1 0 0 0 0-1.4zM7.5 14a3 3 0 0 0-3 3c0 1.3-1.2 2-2 2 .9 1.2 2.5 2 4 2a4 4 0 0 0 4-4 3 3 0 0 0-3-3z"/></svg><span>Pinceau</span></button><button data-t="mark" data-tab="ann"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 14 15.5 4.5l4 4L10 18H6zM4 20h16v2H4z"/></svg><span>Surligner</span></button><button data-t="mosaic" data-tab="ann"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h6v6H3zm6 6h6v6H9zm6-6h6v6h-6zM3 15h6v6H3zm12 0h6v6h-6z"/></svg><span>Flouter</span></button><button data-t="reorder" data-tab="pg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3 3 7h3v7h2V7h3zm10 18 4-4h-3v-7h-2v7h-3z"/></svg><span>Réorganiser</span></button><button data-t="wm" data-tab="pg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h9l5 5v15H6zm2 2v16h10V8h-4V4zm1 9.5 2.5-1.5L14 13.5l2.5-1.5v2L14 15.5 11.5 14 9 15.5z"/></svg><span>Filigrane</span></button><button data-t="split" data-tab="pg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm11 2v-2h2v2h2v2h-2v2h-2v-2h-2v-2z"/></svg><span>Extraire</span></button><button data-t="del" data-tab="pg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l1 2h4v2H4V5h4zm-3 6h12l-1 12H7z"/></svg><span>Supprimer</span></button></div>
 </section>
 
 <!-- Signature -->
