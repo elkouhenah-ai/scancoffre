@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const DEFAULT_CATS = ['Identité', 'Factures', 'Banque', 'Impôts', 'Santé', 'Travail', 'Maison', 'Divers'];
 const AUTOLOCK_MS = 30 * 60 * 1000; // 30 minutes sans utiliser l'app, ou hors de l'app
-const APP_VERSION = '10 (8 déc. 2026)';
+const APP_VERSION = '11 (10 déc. 2026)';
 
 const S = { docs: [], filter: 'Tous', doc: null, queue: [], src: null, quad: null, warped: null, mode: 'magic', urls: [], ocrWorker: null };
 
@@ -492,12 +492,77 @@ async function nextFile() {
       const live = f.quad.map(([x, y]) => [x * S.src.width, y * S.src.height]), D = Math.hypot(S.src.width, S.src.height);
       if (!S.quad || S.quad.some((p, i) => Math.hypot(p[0] - live[i][0], p[1] - live[i][1]) > D * 0.04)) S.quad = live;
     }
-    $('cropNote').textContent = S.quad ? 'Ajustez les coins si besoin.' : 'Bords non trouvés : placez les 4 coins à la main.';
+    $('cropNote').textContent = S.quad ? 'Ajustez les coins si besoin (pincez pour zoomer).' : 'Bords non trouvés : placez les 4 coins à la main.';
     if (!S.quad) S.quad = insetQuad(S.src, 0.05);
     busy(false); show('crop'); drawCrop();
   } catch (x) { busy(false); toast(x.message); nextFile(); }
 }
 const insetQuad = (c, k) => { const dx = c.width * k, dy = c.height * k; return [[dx, dy], [c.width - dx, dy], [c.width - dx, c.height - dy], [dx, c.height - dy]]; };
+
+// ---------- zoom : pincer à deux doigts, double-toucher, déplacer l'image agrandie ----------
+function Zoomer(stage, el, { canPan = () => true, onChange = () => {}, onPinchStart = () => {}, max = 6 } = {}) {
+  const Z = { s: 1, tx: 0, ty: 0, pts: new Map(), pinch: null, pan: null, lastTap: 0, moved: false, gesture: false };
+  const apply = () => { el.style.transformOrigin = '0 0'; el.style.transform = Z.s === 1 ? '' : `translate(${Z.tx}px,${Z.ty}px) scale(${Z.s})`; onChange(); };
+  const base = () => { const r = el.getBoundingClientRect(); return { L: r.left - Z.tx, T: r.top - Z.ty, W: r.width / Z.s, H: r.height / Z.s }; };
+  function clamp() {
+    if (Z.s <= 1.01) { Z.s = 1; Z.tx = Z.ty = 0; return; }
+    const b = base(), sr = stage.getBoundingClientRect(), cx = sr.left + sr.width / 2, cy = sr.top + sr.height / 2;
+    // le centre de l'écran reste sur l'image
+    Z.tx = Math.min(cx - b.L, Math.max(cx - b.L - Z.s * b.W, Z.tx));
+    Z.ty = Math.min(cy - b.T, Math.max(cy - b.T - Z.s * b.H, Z.ty));
+  }
+  function zoomAt(px, py, ns) {
+    const b = base(), qx = (px - b.L - Z.tx) / Z.s, qy = (py - b.T - Z.ty) / Z.s;
+    Z.s = Math.max(1, Math.min(max, ns)); Z.tx = px - b.L - Z.s * qx; Z.ty = py - b.T - Z.s * qy; clamp(); apply();
+  }
+  Z.reset = () => { Z.s = 1; Z.tx = Z.ty = 0; Z.pts.clear(); Z.pinch = Z.pan = null; Z.gesture = false; apply(); };
+  Z.busy = () => Z.gesture || Z.pts.size > 1;
+  stage.addEventListener('pointerdown', e => {
+    Z.pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (Z.pts.size === 2) {
+      const [a, b] = [...Z.pts.values()];
+      Z.pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, s: Z.s, mx: (a[0] + b[0]) / 2, my: (a[1] + b[1]) / 2 }; Z.pan = null; Z.gesture = true;
+      onPinchStart(); e.stopPropagation(); e.preventDefault(); return;
+    }
+    if (Z.pts.size > 2) { e.stopPropagation(); return; }
+    Z.moved = false; Z.down = [e.clientX, e.clientY];
+    if (Z.s > 1 && canPan(e)) { Z.pan = { x: e.clientX, y: e.clientY, tx: Z.tx, ty: Z.ty }; e.stopPropagation(); }
+  }, true);
+  stage.addEventListener('pointermove', e => {
+    if (!Z.pts.has(e.pointerId)) return;
+    Z.pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (Z.down && Math.hypot(e.clientX - Z.down[0], e.clientY - Z.down[1]) > 12) Z.moved = true;
+    if (Z.pinch && Z.pts.size >= 2) {
+      const [a, b] = [...Z.pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+      zoomAt(Z.pinch.mx, Z.pinch.my, Z.pinch.s * d / Z.pinch.d);
+      Z.tx += mx - Z.pinch.mx; Z.ty += my - Z.pinch.my; Z.pinch.mx = mx; Z.pinch.my = my; Z.pinch.s = Z.s; Z.pinch.d = d; clamp(); apply();
+      e.stopPropagation(); e.preventDefault();
+    } else if (Z.pan && Z.moved) {
+      Z.gesture = true; Z.tx = Z.pan.tx + e.clientX - Z.pan.x; Z.ty = Z.pan.ty + e.clientY - Z.pan.y; clamp(); apply(); e.stopPropagation();
+    }
+  }, true);
+  const up = e => {
+    if (!Z.pts.has(e.pointerId)) return;
+    Z.pts.delete(e.pointerId);
+    const wasGesture = Z.gesture;
+    if (Z.pts.size < 2) Z.pinch = null;
+    if (Z.pts.size === 0) {
+      Z.pan = null; Z.gesture = false;
+      if (!wasGesture && !Z.moved && e.type === 'pointerup') { // double-toucher : agrandir là où on touche, ou revenir
+        const now = Date.now();
+        if (now - Z.lastTap < 320 && Z.tapAt && Math.hypot(e.clientX - Z.tapAt[0], e.clientY - Z.tapAt[1]) < 30) {
+          Z.lastTap = 0; if (Z.s > 1) { Z.s = 1; clamp(); apply(); } else zoomAt(e.clientX, e.clientY, 2.5);
+          e.stopPropagation(); return;
+        }
+        Z.lastTap = now; Z.tapAt = [e.clientX, e.clientY];
+      }
+    }
+    if (wasGesture) e.stopPropagation();
+  };
+  stage.addEventListener('pointerup', up, true); stage.addEventListener('pointercancel', up, true);
+  stage.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Z.s * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); }, { passive: false });
+  return Z;
+}
 
 // ---------- recadrage ----------
 function cropGeom() {
@@ -505,7 +570,7 @@ function cropGeom() {
   return { ox: r.left - sr.left, oy: r.top - sr.top, k: r.width / cv.width };
 }
 function drawCrop() {
-  const cv = $('cropCanvas'); cv.width = S.src.width; cv.height = S.src.height;
+  const cv = $('cropCanvas'); CZ.reset(); cv.width = S.src.width; cv.height = S.src.height;
   cv.getContext('2d').drawImage(S.src, 0, 0);
   requestAnimationFrame(drawHandles);
 }
@@ -515,9 +580,16 @@ function drawHandles() {
     P.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="14" data-i="${i}"/>`).join('');
 }
 addEventListener('resize', () => { if (!$('crop').hidden) drawHandles(); });
+const nearHandle = e => {
+  const { ox, oy, k } = cropGeom(), sr = $('cropStage').getBoundingClientRect(), px = e.clientX - sr.left, py = e.clientY - sr.top;
+  return S.quad && S.quad.some(([x, y]) => Math.hypot(ox + x * k - px, oy + y * k - py) < 48);
+};
+let cropDragCancel = () => {};
+const CZ = Zoomer($('cropStage'), $('cropCanvas'), { canPan: e => !nearHandle(e), onChange: () => { if (S.quad) drawHandles(); }, onPinchStart: () => cropDragCancel() });
 {
   let drag = -1;
   const svg = $('cropSvg');
+  cropDragCancel = () => { drag = -1; };
   svg.addEventListener('pointerdown', e => {
     const { ox, oy, k } = cropGeom(), sr = $('cropStage').getBoundingClientRect();
     const px = e.clientX - sr.left, py = e.clientY - sr.top; let best = 48;
@@ -1286,16 +1358,19 @@ $('expQ').onchange = () => { try { localStorage.setItem('exportQ', $('expQ').val
 // ---------- éditeur de page ----------
 const E = { i: 0, page: null, tool: null, color: '#101418', undo: null, dirty: false, geom: false, filterSrc: null, filter: null, text: null, textPos: { x: 0.5, y: 0.5 } };
 const ecv = $('editCanvas'), ectx = ecv.getContext('2d', { willReadFrequently: true });
-function editSet(c) { ecv.width = c.width; ecv.height = c.height; ectx.drawImage(c, 0, 0); }
+// zoom de l'éditeur : avec un outil de dessin, un doigt dessine et deux doigts zooment ; sans outil, un doigt déplace l'image agrandie
+const EZ = Zoomer($('editStage'), ecv, { canPan: () => !E.tool || E.tool === 'filter', onChange: () => { if (E.tool === 'text') layoutText(); },
+  onPinchStart: () => { if (E.cancelStroke) E.cancelStroke(); } });
+function editSet(c) { EZ.reset(); ecv.width = c.width; ecv.height = c.height; ectx.drawImage(c, 0, 0); }
 function editCopy() { const c = Imaging.canvas(ecv.width, ecv.height); c.getContext('2d').drawImage(ecv, 0, 0); return c; }
 async function openEditor(i, tab = 'img') {
   busy(true, 'Ouverture…'); await tick();
   try {
     E.i = i; E.page = S.doc.pages[i]; E.dirty = E.geom = false; E.all = false; $('editAll').checked = false; E.undo = null; E.filterSrc = null; E.filter = null;
-    editSet(await Imaging.load(await Vault.getImage(E.page.id)));
+    EZ.reset(); editSet(await Imaging.load(await Vault.getImage(E.page.id)));
     $('editTitle').textContent = `Page ${i + 1} sur ${S.doc.pages.length}`;
     busy(false); show('edit'); editTab(tab); editTool(null);
-    if (S.doc.pages.length > 1) editNote('Glissez vers la gauche ou la droite pour changer de page.');
+    editNote((S.doc.pages.length > 1 ? 'Glissez pour changer de page. ' : '') + 'Pincez ou touchez deux fois pour zoomer.');
   } catch (x) { busy(false); toast('Erreur : ' + x.message); }
 }
 function editTab(tab) {
@@ -1340,6 +1415,8 @@ function paperColor([x, y]) {
 }
 {
   let last = null, start = null;
+  // deux doigts pendant un tracé : on annule le trait commencé (c'était un zoom)
+  E.cancelStroke = () => { if (last) { if (E.undo) ectx.putImageData(E.undo, 0, 0); $('editRect').hidden = true; last = start = null; } };
   ecv.addEventListener('pointerdown', e => {
     if (!['erase', 'brush', 'mark', 'mosaic'].includes(E.tool)) return;
     ecv.setPointerCapture(e.pointerId); e.preventDefault(); snapshot();
@@ -1474,10 +1551,11 @@ $('editAll').onchange = () => { E.all = $('editAll').checked; };
 {
   let x0 = null, y0 = 0;
   const st = $('editStage');
-  st.addEventListener('pointerdown', e => { x0 = E.tool ? null : e.clientX; y0 = e.clientY; });
-  st.addEventListener('pointermove', e => { if (x0 !== null) ecv.style.transform = `translateX(${(e.clientX - x0) * 0.6}px)`; });
+  st.addEventListener('pointerdown', e => { x0 = E.tool || EZ.s > 1 ? null : e.clientX; y0 = e.clientY; });
+  st.addEventListener('pointermove', e => { if (x0 !== null && !EZ.busy()) ecv.style.transform = `translateX(${(e.clientX - x0) * 0.6}px)`; });
   const end = async e => {
-    if (x0 === null) return; const dx = e.clientX - x0, dy = e.clientY - y0; x0 = null;
+    if (x0 === null) return;
+    if (EZ.busy() || EZ.s > 1) { x0 = null; return; } const dx = e.clientX - x0, dy = e.clientY - y0; x0 = null;
     const j = E.i + (dx < 0 ? 1 : -1);
     if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5 || j < 0 || j >= S.doc.pages.length) {
       ecv.animate([{ transform: ecv.style.transform || 'none' }, { transform: 'none' }], { duration: 150 }); ecv.style.transform = '';
@@ -1489,7 +1567,7 @@ $('editAll').onchange = () => { E.all = $('editAll').checked; };
     await openEditor(j);
     ecv.animate([{ transform: `translateX(${dx < 0 ? 60 : -60}px)`, opacity: 0.3 }, { transform: 'none', opacity: 1 }], { duration: 180 });
   };
-  st.addEventListener('pointerup', end); st.addEventListener('pointercancel', () => { x0 = null; ecv.style.transform = ''; });
+  st.addEventListener('pointerup', end); st.addEventListener('pointercancel', () => { x0 = null; if (EZ.s === 1) ecv.style.transform = ''; });
 }
 $('editSave').onclick = () => (E.dirty || (E.all && E.filter) ? editSave() : openDoc(S.doc));
 $('editCancel').onclick = async () => {
